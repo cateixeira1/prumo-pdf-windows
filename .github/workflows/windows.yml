@@ -57,8 +57,10 @@ jobs:
           # O resultado é o código de saída do pytest: com "Stop", qualquer linha na saída de erro (um aviso
           # do Qt ao fechar, por exemplo) parava o passo antes do fim e escondia o resto da mensagem.
           $ErrorActionPreference = "Continue"
-          & .venv\Scripts\python.exe -m pytest -v -p no:cacheprovider --timeout=300 -o faulthandler_timeout=240 tests *>&1 | Tee-Object -FilePath "$env:OUT\logs\tests.log"
+          $env:PYTHONFAULTHANDLER = "1"
+          & .venv\Scripts\python.exe -m pytest -v -p no:cacheprovider --timeout=300 -o faulthandler_timeout=240 --junitxml "$env:OUT\logs\junit.xml" tests *>&1 | Tee-Object -FilePath "$env:OUT\logs\tests.log"
           $rc = $LASTEXITCODE
+          "pytest terminou com o código $rc" | Tee-Object -Append -FilePath "$env:OUT\logs\tests.log"
           $noise = Select-String -Path "$env:OUT\logs\tests.log" -Pattern "already deleted|Traceback" | Select-Object -First 5
           if ($noise) { Write-Output "::warning::Mensagens de erro na saída dos testes: $($noise -join ' | ')" }
           exit $rc
