@@ -34,6 +34,7 @@
  "A correção de curvatura não está disponível nesta instalação (faltam os arquivos do modelo).": "Curvature correction is not available in this installation (the model files are missing).",
  "A cópia protegida só abre com a senha, em qualquer leitor de PDF (Adobe, Edge, Chrome, iPhone). Usa a criptografia padrão de PDF (AES-256). A senha pode ter letras, números e símbolos; maiúsculas e minúsculas fazem diferença.": "The protected copy only opens with the password, in any PDF reader (Adobe, Edge, Chrome, iPhone). It uses standard PDF encryption (AES-256). The password can have letters, numbers and symbols; upper and lower case matter.",
  "A cópia tem arquivos demais ({}). Restaure a partir da pasta, e não do .zip.": "The backup has too many files ({}). Restore from the folder instead of the .zip.",
+ "A imagem é grande demais (mais de 100 milhões de pixels).": "The image is too large (more than 100 million pixels).",
  "A leitura deste arquivo passou do tempo e foi interrompida.": "Reading this file took too long and was stopped.",
  "A mudança vale na próxima vez que você abrir o Prumo.": "The change takes effect the next time you open Prumo.",
  "A mudança vale na próxima vez que você abrir o Prumo. A tradução para este idioma ainda precisa de revisão por quem o fala.": "The change takes effect the next time you open Prumo. The translation for this language still needs review by a speaker of it.",

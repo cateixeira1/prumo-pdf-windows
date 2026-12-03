@@ -25,6 +25,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+import winsys
 from i18n import raw, tr, trf
 from pdfops import UserError
 
@@ -752,7 +753,7 @@ class Library:
     def duplicate(self, item: PDFItem) -> PDFItem | None:
         dest = self.unique_path(item.folder, trf("{} (cópia)", item.name))
         shutil.copy2(item.path, dest)
-        return self.register(dest)
+        return self.register(dest, origin=item.path)
 
     def copy_into(self, items: list[PDFItem], folder: str) -> list[PDFItem]:
         """Copia PDFs da biblioteca para outra pasta (o original continua onde estava)."""
@@ -760,6 +761,7 @@ class Library:
         for it in items:
             dest = self.unique_path(folder, it.name)
             shutil.copy2(it.path, dest)
+            winsys.carry_zone(it.path, dest)
             meta = DocMeta(path=self.rel_of(dest), favorite=False, text_status=it.meta.text_status,
                            page_count=it.meta.page_count, ocr_pages=it.meta.ocr_pages,
                            is_ocr_result=it.meta.is_ocr_result)
@@ -777,23 +779,31 @@ class Library:
                 continue
             dest = self.unique_path(folder, p.stem)
             shutil.copy2(p, dest)
+            winsys.carry_zone(p, dest)                 # P12: a cópia na biblioteca mantém a marca da internet
             rels.append(self.rel_of(dest))
         self.reload()
         return [i for i in (self.item_by_path(r) for r in rels) if i]
 
-    def register(self, full: Path, **meta_fields) -> PDFItem | None:
-        """Registra um arquivo recém-gravado dentro da biblioteca."""
+    def register(self, full: Path, origin=None, **meta_fields) -> PDFItem | None:
+        """
+        Registra um arquivo recém-gravado dentro da biblioteca. `origin`: o arquivo (ou os arquivos) de onde
+        ele foi gerado; a marca de "baixado da internet" da origem passa para ele.
+        """
+        if origin is not None:
+            winsys.carry_zone(origin, full)
         meta = DocMeta(path=self.rel_of(full), **meta_fields)
         self._metas[meta.id] = meta
         self.save_meta()
         self.reload()
         return self.item(meta.id)
 
-    def adopt(self, tmp: Path, name: str, folder: str, **meta_fields) -> PDFItem:
-        """Move um arquivo pronto (ex.: resultado do OCR) para a biblioteca."""
+    def adopt(self, tmp: Path, name: str, folder: str, origin=None, **meta_fields) -> PDFItem:
+        """Move um arquivo pronto (ex.: resultado do OCR) para a biblioteca. `origin`: ver register."""
         dest = self.unique_path(folder, name)
+        zone = winsys.read_zone(tmp)
         shutil.move(str(tmp), str(dest))
-        item = self.register(dest, **meta_fields)
+        winsys.write_zone(dest, zone)
+        item = self.register(dest, origin=origin, **meta_fields)
         if item is None:
             raise UserError("O arquivo foi salvo, mas não apareceu na biblioteca.")
         return item
@@ -821,11 +831,13 @@ class Library:
         """
         backup = self.versions_dir / f"{item.id}.pdf"
         work = self.temp_path()
+        zone = winsys.read_zone(item.path)
         shutil.copy2(item.path, work)
         try:
             result = change(work)
             shutil.copy2(item.path, backup)
             _replace(work, item.path)
+            winsys.write_zone(item.path, zone)     # a versão nova continua marcada como vinda da internet
         finally:
             work.unlink(missing_ok=True)
         meta = self._metas.get(item.id)
@@ -845,7 +857,9 @@ class Library:
         backup = self.versions_dir / f"{item.id}.pdf"
         if not backup.exists():
             raise UserError("Não há alteração para desfazer.")
+        zone = winsys.read_zone(item.path)
         os.replace(backup, item.path)
+        winsys.write_zone(item.path, zone)
         os.utime(item.path, None)
         self.update(item.id, has_undo=False, signature=None)
         self.reload()

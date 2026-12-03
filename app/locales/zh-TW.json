@@ -34,6 +34,7 @@
  "A correção de curvatura não está disponível nesta instalação (faltam os arquivos do modelo).": "此安裝中無法使用彎曲校正（缺少模型檔案）。",
  "A cópia protegida só abre com a senha, em qualquer leitor de PDF (Adobe, Edge, Chrome, iPhone). Usa a criptografia padrão de PDF (AES-256). A senha pode ter letras, números e símbolos; maiúsculas e minúsculas fazem diferença.": "受保護的副本只能用密碼開啟，適用於任何 PDF 閱讀器（Adobe、Edge、Chrome、iPhone）。它使用標準 PDF 加密（AES-256）。密碼可以包含字母、數字和符號，區分大小寫。",
  "A cópia tem arquivos demais ({}). Restaure a partir da pasta, e não do .zip.": "備份中的檔案太多（{}）。請從資料夾而不是 .zip 還原。",
+ "A imagem é grande demais (mais de 100 milhões de pixels).": "圖片太大（超過 1 億像素）。",
  "A leitura deste arquivo passou do tempo e foi interrompida.": "讀取此檔案耗時過長，已被中斷。",
  "A mudança vale na próxima vez que você abrir o Prumo.": "變更將在下次開啟 Prumo 時生效。",
  "A mudança vale na próxima vez que você abrir o Prumo. A tradução para este idioma ainda precisa de revisão por quem o fala.": "變更將在下次開啟 Prumo 時生效。此語言的翻譯仍需母語人士審校。",

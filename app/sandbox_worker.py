@@ -479,6 +479,25 @@ class _StderrWriter:
         pass
 
 
+def _stderr_file():
+    """O canal de erros como arquivo de verdade (o faulthandler precisa de um descritor)."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            import msvcrt
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetStdHandle.restype = ctypes.c_void_p
+            h = k32.GetStdHandle(-12)
+            if not h or h == ctypes.c_void_p(-1).value:
+                return None
+            fd = msvcrt.open_osfhandle(h, os.O_WRONLY)
+        else:
+            fd = os.dup(2)
+        return open(fd, "w", encoding="utf-8", errors="replace", buffering=1)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _open_channels(args):
     if sys.platform == "win32":
         import msvcrt
@@ -503,7 +522,12 @@ def limit_images() -> None:
 def main(args: list[str]) -> int:
     if len(args) < 3:
         return 2
-    if sys.stderr is None:
+    import faulthandler
+    err = _stderr_file()
+    if err is not None:
+        sys.stderr = err
+        faulthandler.enable(err)       # falha grave: o rastro vai para o canal de erros, que o Prumo guarda
+    elif sys.stderr is None:
         sys.stderr = _StderrWriter()
     fin, fout = _open_channels(args)
     sys.stdout = sys.stderr            # nada pode escrever no canal de respostas por engano
@@ -522,6 +546,10 @@ def main(args: list[str]) -> int:
             if fn is None:
                 proto.send(fout, {"ok": False, "error": "unknown_op", "message": "operação desconhecida"})
                 continue
+            deadline = head.get("deadline")
+            if isinstance(deadline, (int, float)) and not isinstance(deadline, bool) and deadline > 2:
+                # Pouco antes de o Prumo desistir, o rastro de onde o leitor está vai para o canal de erros.
+                faulthandler.dump_traceback_later(deadline - 1.5, exit=False)
             try:
                 res, out = fn(st, head, args_, blobs)
                 res["ok"] = True
@@ -531,6 +559,7 @@ def main(args: list[str]) -> int:
                 res, out = {"ok": False, "error": "memory", "message": "Memória insuficiente para ler o arquivo."}, []
             except Exception as exc:  # noqa: BLE001
                 res, out = {"ok": False, "error": type(exc).__name__, "message": str(exc)[:2000]}, []
+            faulthandler.cancel_dump_traceback_later()
             try:
                 proto.send(fout, res, out)
             finally:

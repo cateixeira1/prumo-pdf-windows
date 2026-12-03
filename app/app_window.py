@@ -12,6 +12,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShor
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QStackedWidget
 
 import core
+import winsys
 from i18n import tr, trf, trn
 from ios_kit import JobBanner, Toast, alert
 from ios_theme import T, app_icon
@@ -670,7 +671,7 @@ class MainWindow(QMainWindow):
                                                   "PDF (*.pdf)")
             if not dest:
                 return
-            if self.attempt(lambda: shutil.copy2(items[0].path, dest)):
+            if self.attempt(lambda: (shutil.copy2(items[0].path, dest), winsys.carry_zone(items[0].path, dest))):
                 self.set_setting("export_dir", str(Path(dest).parent))
                 self.toast("Cópia exportada.", "Mostrar", lambda: self.reveal(dest))
         else:
@@ -682,6 +683,7 @@ class MainWindow(QMainWindow):
                 for it in items:
                     target = core.unique_path(Path(folder) / f"{it.name}.pdf")
                     shutil.copy2(it.path, target)
+                    winsys.carry_zone(it.path, target)
             if self.attempt(run):
                 self.set_setting("export_dir", folder)
                 self.toast(trf("{} cópias exportadas.", len(items)), "Mostrar", lambda: self.reveal(folder))

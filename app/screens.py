@@ -1418,7 +1418,7 @@ def dewarp_dialog(app, item):
     try:
         fixed = app.run_with_progress("Corrigindo as páginas…",
                                       lambda progress: dewarp.dewarp_pdf(item.path, tmp, pages, progress))
-        new = lib.adopt(tmp, trf("{} - corrigido", item.name), item.folder)
+        new = lib.adopt(tmp, trf("{} - corrigido", item.name), item.folder, origin=item.path)
     except Exception as exc:  # noqa: BLE001
         tmp.unlink(missing_ok=True)
         app.show_error(trf("Não foi possível corrigir: {}", exc))
@@ -1638,7 +1638,7 @@ def protect_dialog(app, item):
     tmp = lib.temp_path()
     try:
         pdfops.protect(item.path, tmp, password)
-        new = lib.adopt(tmp, trf("{} - protegido", item.name), item.folder)
+        new = lib.adopt(tmp, trf("{} - protegido", item.name), item.folder, origin=item.path)
     except Exception as exc:  # noqa: BLE001
         tmp.unlink(missing_ok=True)
         app.show_error(trf("Não foi possível proteger: {}", exc))
@@ -1661,7 +1661,7 @@ def unprotect_dialog(app, item):
         pdfops.unprotect(item.path, tmp, pw)
         name = i18n.strip_suffix(item.name, "{} - protegido")
         name = name if name != item.name else trf("{} - sem senha", item.name)
-        new = lib.adopt(tmp, name, item.folder)
+        new = lib.adopt(tmp, name, item.folder, origin=item.path)
     except Exception as exc:  # noqa: BLE001
         tmp.unlink(missing_ok=True)
         app.show_error(trf("Não foi possível remover a senha: {}", exc))
@@ -1781,7 +1781,7 @@ def compress_dialog(app, item):
         return
     try:
         base = i18n.strip_suffix(item.name, "{} - comprimido")
-        new = lib.adopt(tmp, trf("{} - comprimido", base), item.folder)
+        new = lib.adopt(tmp, trf("{} - comprimido", base), item.folder, origin=item.path)
     except Exception as exc:  # noqa: BLE001
         tmp.unlink(missing_ok=True)
         app.show_error(trf("Não foi possível comprimir: {}", exc))
@@ -2005,7 +2005,7 @@ class PagePickerScreen(Screen):
             def run():
                 dest = lib.unique_path(item.folder, name)
                 pdfops.extract(item.path, dest, pages)
-                out["item"] = lib.register(dest)
+                out["item"] = lib.register(dest, origin=item.path)
             if app.attempt(run, busy="Extraindo…"):
                 app.back()
                 new = out.get("item")
@@ -2144,7 +2144,7 @@ class MergeScreen(Screen):
             import core
             dest = self.app.lib.unique_path(folder, name)
             core.merge_pdfs([i.path for i in items], dest, bookmarks=True)
-            out["item"] = self.app.lib.register(dest)
+            out["item"] = self.app.lib.register(dest, origin=[i.path for i in items])
         if self.app.attempt(run, busy="Combinando…"):
             self.chosen = []
             self.refresh()

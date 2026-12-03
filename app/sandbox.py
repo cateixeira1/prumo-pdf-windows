@@ -159,6 +159,7 @@ class Worker:
         self.crashes = 0
         self._stderr_tail = bytearray()
         self._killed_by_timer = False
+        self.last_failure = ""
 
     # --- processo ---------------------------------------------------------
 
@@ -195,6 +196,7 @@ class Worker:
                     continue
                 self._levels.pop(0)
                 continue
+            self._stderr_tail = bytearray()
             self._drain(proc)
             self._proc = proc
             try:
@@ -255,6 +257,7 @@ class Worker:
             state["timer"].daemon = True
             state["timer"].start()
         arm()
+        header = dict(header, deadline=timeout)
         try:
             proto.send(proc.stdin, header, blobs)
             while True:
@@ -276,7 +279,10 @@ class Worker:
         except (OSError, EOFError, ValueError, proto.ProtocolError):
             timed_out = self._killed_by_timer
             self._discard()
+            time.sleep(0.05)                  # o restante do canal de erros chega
             self.crashes += 1
+            self.last_failure = (f"{header.get('op')}: " +
+                                 bytes(self._stderr_tail[-3000:]).decode("utf-8", "replace").strip())
             raise SandboxTimeout() if timed_out else SandboxCrashed()
         finally:
             if state["timer"] is not None:
@@ -403,7 +409,8 @@ def prestart(name: str = "view") -> None:
 def status() -> dict:
     out = {}
     for name, w in list(_workers.items()):
-        out[name] = {"level": w.level, "starts": w.starts, "crashes": w.crashes, "errors": w.start_errors[-3:]}
+        out[name] = {"level": w.level, "starts": w.starts, "crashes": w.crashes, "errors": w.start_errors[-3:],
+                     "last_failure": w.last_failure[-3000:]}
     return out
 
 
@@ -543,10 +550,14 @@ def _error_for(exc: SandboxError):
 
 
 def _write_atomic(dest: Path, data) -> None:
+    """Grava por cima sem perder a marca de "baixado da internet" que o arquivo já tinha."""
+    import winsys
+    zone = winsys.read_zone(dest)
     tmp = dest.with_name(dest.name + ".part")
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, dest)
+    winsys.write_zone(dest, zone)
 
 
 def call_isolated(spec, args, kwargs):

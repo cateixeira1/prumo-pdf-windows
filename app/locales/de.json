@@ -34,6 +34,7 @@
  "A correção de curvatura não está disponível nesta instalação (faltam os arquivos do modelo).": "Die Krümmungskorrektur ist in dieser Installation nicht verfügbar (die Modelldateien fehlen).",
  "A cópia protegida só abre com a senha, em qualquer leitor de PDF (Adobe, Edge, Chrome, iPhone). Usa a criptografia padrão de PDF (AES-256). A senha pode ter letras, números e símbolos; maiúsculas e minúsculas fazem diferença.": "Die geschützte Kopie lässt sich nur mit dem Passwort öffnen, in jedem PDF-Reader (Adobe, Edge, Chrome, iPhone). Sie verwendet die Standard-PDF-Verschlüsselung (AES-256). Das Passwort kann Buchstaben, Ziffern und Symbole enthalten; Groß- und Kleinschreibung wird beachtet.",
  "A cópia tem arquivos demais ({}). Restaure a partir da pasta, e não do .zip.": "Die Sicherung enthält zu viele Dateien ({}). Stellen Sie aus dem Ordner statt aus der .zip-Datei wieder her.",
+ "A imagem é grande demais (mais de 100 milhões de pixels).": "Das Bild ist zu groß (mehr als 100 Millionen Pixel).",
  "A leitura deste arquivo passou do tempo e foi interrompida.": "Das Lesen dieser Datei hat zu lange gedauert und wurde abgebrochen.",
  "A mudança vale na próxima vez que você abrir o Prumo.": "Die Änderung gilt beim nächsten Öffnen von Prumo.",
  "A mudança vale na próxima vez que você abrir o Prumo. A tradução para este idioma ainda precisa de revisão por quem o fala.": "Die Änderung gilt beim nächsten Öffnen von Prumo. Die Übersetzung in diese Sprache muss noch von Muttersprachlern geprüft werden.",

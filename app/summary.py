@@ -194,7 +194,7 @@ def add_excerpts(lib, item, new: list) -> object:
     if current is None:
         dest = lib.unique_path(item.folder, summary_name(item))
         _write(dest, None, 0, item.name, excerpts)
-        result = lib.register(dest)
+        result = lib.register(dest, origin=item.path)
         if result is None:
             raise UserError("O resumo foi salvo, mas não apareceu na biblioteca.")
         rel = result.rel

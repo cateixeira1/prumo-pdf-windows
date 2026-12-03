@@ -1129,7 +1129,7 @@ class FormScreen(Screen):
         try:
             forms.flatten(item.path, tmp)
             base = i18n.strip_suffix(item.name, "{} - preenchido")
-            new = lib.adopt(tmp, trf("{} - preenchido", base), item.folder)
+            new = lib.adopt(tmp, trf("{} - preenchido", base), item.folder, origin=item.path)
         except Exception as exc:  # noqa: BLE001
             tmp.unlink(missing_ok=True)
             self.app.show_error(trf("Não foi possível finalizar: {}", exc))

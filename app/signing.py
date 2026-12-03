@@ -790,7 +790,7 @@ def sign_item(lib, item, signer, name: str, options: SignOptions):
         else:
             dest = lib.unique_path(item.folder, signed_name(item))
             shutil.move(str(tmp), str(dest))
-            result = lib.register(dest)
+            result = lib.register(dest, origin=item.path)
             if result is None:
                 raise UserError("O PDF assinado foi salvo, mas não apareceu na biblioteca.")
     finally:

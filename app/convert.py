@@ -170,9 +170,20 @@ def _dewarped_bytes(path: Path) -> bytes:
     return buf.getvalue()
 
 
+IMAGE_TOO_BIG = "A imagem é grande demais (mais de 100 milhões de pixels)."
+
+
 @isolated(inputs=("paths",), outputs=("dest",), timeout=1800.0)
 def images_to_pdf(paths: list[Path], dest: Path, dewarp_photos: bool = False) -> int:
     """Junta as imagens num PDF, uma por página A4 (retrato ou paisagem, conforme a imagem)."""
+    from PIL import Image
+    try:
+        return _images_to_pdf(paths, dest, dewarp_photos)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise UserError(IMAGE_TOO_BIG) from None
+
+
+def _images_to_pdf(paths: list[Path], dest: Path, dewarp_photos: bool = False) -> int:
     import img2pdf
 
     blobs = []
@@ -674,6 +685,7 @@ def convert(paths: list[str | Path], combine_images: bool = False, combined_name
             else:
                 if office_document_to_pdf(first, dest, safe_only=str(first) in safe_only):
                     res.simplified.append(first.name)
+            __import__("winsys").carry_zone(group, dest)   # P12: o PDF gerado leva a marca da internet da origem
             res.created.append(dest)
             res.names.append(name)
             res.kinds.append(k)

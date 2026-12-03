@@ -428,7 +428,7 @@ class JobCenter(QObject):
                 if conf < REVIEW_CONF or (words and low / words > REVIEW_LOW_RATIO):
                     review.append(page)
             try:
-                result = lib.adopt(self._output, f"{original.name} - OCR", original.folder)
+                result = lib.adopt(self._output, f"{original.name} - OCR", original.folder, origin=original.path)
                 lib.update_after_ocr(original, result, review, (sum(confs) / len(confs) / 100) if confs else None)
                 self.finished.emit(job.item_id, "ok", {"result_id": result.id, "review": review})
             except Exception as exc:

@@ -293,6 +293,7 @@ def restore(source: Path, library) -> RestoreResult:
             (root / folder).mkdir(parents=True, exist_ok=True) if folder else None
             dest = library.unique_path(folder, p.stem)
             shutil.copy2(p, dest)
+            __import__("winsys").carry_zone(p, dest)
             by_size.setdefault(dest.stat().st_size, []).append(dest)
             res.added += 1
             if rel.as_posix().lower() in favorites:

@@ -206,6 +206,64 @@ def test_typed_json_refuses_what_was_not_asked():
         typed_json.load({"__dc__": "Mark", "page": "0", "ref": "r", "color": [1, 0, 0]}, annotations.Mark)
 
 
+# --- P11: limites ----------------------------------------------------------------------------
+
+def test_image_bomb_is_refused_in_the_reader(tmp_path):
+    import convert
+    from PIL import Image
+    bomb = tmp_path / "bomba.png"
+    Image.new("1", (20000, 20000)).save(bomb, optimize=True)       # 400 milhões de pixels, arquivo pequeno
+    assert bomb.stat().st_size < 2_000_000
+    res = convert.convert([bomb], work_dir=tmp_path / "w")
+    assert res.created == [] and res.failed == [("bomba.png", convert.IMAGE_TOO_BIG)], res.failed
+    assert sandbox.worker("batch").call("ping")[0]["ok"]
+
+
+def test_unsafe_analysis_marks_the_item(tmp_path):
+    from library import Library
+    root = tmp_path / "Prumo PDF"
+    root.mkdir()
+    digital_pdf(root / "a.pdf", pages=1)
+    lib = Library(root, local_dir=tmp_path / "local")
+    item = lib.items[0]
+    lib.apply_analysis(item.id, "sig", {"error": sandbox.UNSAFE_MESSAGE, "unsafe": True, "page_count": None,
+                                       "status": None, "ocr_pages": [], "text": ""})
+    assert lib.item(item.id).meta.unsafe is True
+
+
+# --- P12: marca de "baixado da internet" -----------------------------------------------------
+
+@pytest.mark.skipif(not WINDOWS, reason="Zone.Identifier só existe no NTFS do Windows")
+def test_internet_mark_follows_copies_and_derived_files(tmp_path, pdfs):
+    import shutil
+
+    import convert
+    import pdfops
+    import winsys
+    from library import Library
+    mark = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://exemplo.com/a.pdf\r\n"
+    src = tmp_path / "baixado.pdf"
+    shutil.copy(pdfs["digital"], src)
+    assert winsys.write_zone(src, mark) and convert.from_internet(src)
+    root = tmp_path / "Prumo PDF"
+    root.mkdir()
+    lib = Library(root, local_dir=tmp_path / "local")
+    item = lib.import_files([src])[0]
+    assert winsys.zone_id(winsys.read_zone(item.path)) == 3               # cópia na biblioteca
+    lib.modify(item, lambda p: pdfops.remove(p, [1]))
+    assert winsys.zone_id(winsys.read_zone(item.path)) == 3               # alterada no lugar
+    dup = lib.duplicate(lib.item(item.id))
+    assert winsys.zone_id(winsys.read_zone(dup.path)) == 3
+    img = tmp_path / "foto.png"
+    from PIL import Image
+    Image.new("RGB", (60, 40), "blue").save(img)
+    winsys.write_zone(img, mark)
+    res = convert.convert([img], work_dir=tmp_path / "conv")
+    assert winsys.zone_id(winsys.read_zone(res.created[0])) == 3          # PDF convertido
+    new = lib.adopt(res.created[0], "convertido", "")
+    assert winsys.zone_id(winsys.read_zone(new.path)) == 3
+
+
 # --- Falha controlada ----------------------------------------------------------------------
 
 def test_crash_is_contained_and_the_file_is_remembered(pdfs, tmp_path):
