@@ -78,12 +78,29 @@ def generate() -> str:
             return pw
 
 
+_clear = {"timer": None, "text": None}
+
+
+def _clear_clipboard() -> None:
+    from PySide6.QtGui import QGuiApplication
+    cb = QGuiApplication.clipboard()
+    if _clear["text"] is not None and cb.text() == _clear["text"]:
+        cb.clear()
+    _clear["text"] = None
+
+
+def _on_quit() -> None:
+    if _clear["timer"] is not None:
+        _clear["timer"].stop()
+    _clear_clipboard()                   # ao fechar o Prumo, a senha copiada também sai da área de transferência
+
+
 def copy_secret(text: str, clear_after_ms: int = 60_000) -> None:
     """
     Copia uma senha sem que ela entre no histórico da área de transferência do Windows (Win+V) nem na área
-    de transferência na nuvem, e a apaga depois de um minuto se ela ainda estiver lá.
+    de transferência na nuvem, e a apaga depois de um minuto (ou quando o Prumo fecha) se ela ainda estiver lá.
     """
-    from PySide6.QtCore import QByteArray, QMimeData, QTimer
+    from PySide6.QtCore import QByteArray, QCoreApplication, QMimeData, QTimer
     from PySide6.QtGui import QGuiApplication
     mime = QMimeData()
     mime.setText(text)
@@ -92,10 +109,15 @@ def copy_secret(text: str, clear_after_ms: int = 60_000) -> None:
                        ("CanIncludeInClipboardHistory", zero),
                        ("CanUploadToCloudClipboard", zero)):
         mime.setData(f'application/x-qt-windows-mime;value="{fmt}"', value)
-    cb = QGuiApplication.clipboard()
-    cb.setMimeData(mime)
-
-    def clear():
-        if cb.text() == text:
-            cb.clear()
-    QTimer.singleShot(clear_after_ms, clear)
+    QGuiApplication.clipboard().setMimeData(mime)
+    # Um QTimer só, filho do aplicativo, em vez de QTimer.singleShot com função: um singleShot ainda pendente
+    # quando o processo termina derruba o Python ao ser destruído.
+    if _clear["timer"] is None:
+        app = QCoreApplication.instance()
+        timer = QTimer(app)
+        timer.setSingleShot(True)
+        timer.timeout.connect(_clear_clipboard)
+        app.aboutToQuit.connect(_on_quit)
+        _clear["timer"] = timer
+    _clear["text"] = text
+    _clear["timer"].start(clear_after_ms)

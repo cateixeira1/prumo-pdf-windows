@@ -132,7 +132,8 @@ def program_files_dirs() -> tuple[Path, ...]:
                 _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
                             ("Data4", ctypes.c_ubyte * 8)]
 
-            shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
+            # Instâncias próprias: os tipos de argumento definidos aqui não valem para o resto do programa.
+            shell32, ole32 = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
             ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(GUID)]
             shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
                                                      ctypes.POINTER(ctypes.c_wchar_p)]
