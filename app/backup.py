@@ -198,17 +198,49 @@ def _digest(path: Path) -> str:
     return h.hexdigest()
 
 
+# Limites da restauração de um .zip (1.17.0): um .zip pequeno pode se expandir para centenas de gigabytes
+# ("bomba de descompactação") e encher o disco. O tamanho de cada arquivo é o declarado no .zip; o módulo
+# zipfile nunca entrega mais bytes do que isso.
+ZIP_MAX_FILES = 100_000
+ZIP_DISK_MARGIN = 2 * 1024 ** 3          # deixa pelo menos 2 GB livres no disco da pasta temporária
+ZIP_MAX_LIBRARY_JSON = 50 * 1024 ** 2    # o registro dos favoritos é pequeno
+
+
+def _zip_selection(z: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    out = []
+    for info in z.infolist():
+        name = Path(info.filename)
+        if name.is_absolute() or ".." in name.parts:   # nada fora da pasta temporária
+            continue
+        # Só o que a restauração usa: os PDFs e o registro dos favoritos. O resto do .zip nem é aberto.
+        if info.is_dir():
+            continue
+        if name.suffix.lower() == ".pdf":
+            out.append(info)
+        elif name.as_posix().lower().endswith(META_DIR + "/library.json") and info.file_size <= ZIP_MAX_LIBRARY_JSON:
+            out.append(info)
+    return out
+
+
 def _extract_zip(src: Path) -> Path:
     import tempfile
-    tmp = Path(tempfile.mkdtemp(prefix="prumo_restore_"))
+
+    from pdfops import UserError
     with zipfile.ZipFile(src) as z:
-        for info in z.infolist():
-            name = Path(info.filename)
-            if name.is_absolute() or ".." in name.parts:   # nada fora da pasta temporária
-                continue
-            # Só o que a restauração usa: os PDFs e o registro dos favoritos. O resto do .zip nem é aberto.
-            if info.is_dir() or not (name.suffix.lower() == ".pdf" or name.as_posix().lower().endswith(META_DIR + "/library.json")):
-                continue
+        chosen = _zip_selection(z)
+        if len(chosen) > ZIP_MAX_FILES:
+            raise UserError(__import__("i18n").trf("A cópia tem arquivos demais ({}). Restaure a partir da pasta, "
+                                                   "e não do .zip.", len(chosen)))
+        need = sum(i.file_size for i in chosen)
+        free = shutil.disk_usage(tempfile.gettempdir()).free
+        if need + ZIP_DISK_MARGIN > free:
+            raise UserError(__import__("i18n").trf("Descompactar esta cópia precisa de {} GB livres no disco, e há "
+                                                   "{} GB. Libere espaço ou descompacte o .zip numa pasta e "
+                                                   "restaure a partir dela.",
+                                                   round((need + ZIP_DISK_MARGIN) / 1024 ** 3, 1),
+                                                   round(free / 1024 ** 3, 1)))
+        tmp = Path(tempfile.mkdtemp(prefix="prumo_restore_"))
+        for info in chosen:
             z.extract(info, tmp)
     return tmp
 

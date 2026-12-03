@@ -50,6 +50,30 @@ def is_convertible(path: str | Path) -> bool:
     return Path(path).suffix.lower() in CONVERTIBLE
 
 
+def from_internet(path: str | Path) -> bool:
+    """
+    O Windows marcou o arquivo como vindo da internet (Zone.Identifier com ZoneId 3 ou 4)? Navegadores, o
+    Outlook e o WhatsApp para Windows gravam essa marca nos arquivos baixados.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        with open(f"{Path(path)}:Zone.Identifier", encoding="utf-8", errors="ignore") as f:
+            text = f.read(4096)
+    except OSError:
+        return False
+    import re
+    m = re.search(r"ZoneId\s*=\s*(\d+)", text)
+    return bool(m) and int(m.group(1)) >= 3
+
+
+def needs_office_app(path: str | Path) -> bool:
+    """O arquivo seria aberto pelo Office ou pelo LibreOffice para virar PDF?"""
+    if kind(path) not in ("word", "excel", "powerpoint"):
+        return False
+    return bool(office_app_for(Path(path)) or find_libreoffice())
+
+
 def dialog_filter() -> str:
     """Filtro do diálogo de arquivos do Windows."""
     every = " ".join(f"*{e}" for e in sorted(CONVERTIBLE | {".pdf"}))
@@ -389,15 +413,24 @@ def office_app_for(path: Path) -> str | None:
 
 
 def find_libreoffice() -> Path | None:
+    """
+    O soffice.exe do LibreOffice. Na versão instalada, só onde apenas administradores gravam: o registro do
+    computador (HKLM) e Arquivos de Programas obtido do Windows. O PATH e a variável ProgramFiles podem ser
+    mudados por qualquer programa da conta, e um soffice.exe falso seria executado pelo Prumo.
+    """
+    import hardening
     import winsys
-    found = winsys.which("soffice") or winsys.which("libreoffice")
-    if found:
-        return Path(found)
-    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
-        if base:
-            c = Path(base) / "LibreOffice" / "program" / "soffice.exe"
-            if c.exists():
-                return c
+    if not hardening.is_release():
+        found = winsys.which("soffice") or winsys.which("libreoffice")
+        if found:
+            return Path(found)
+    cands: list[Path] = [Path(v) for v in winsys.hklm_values(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\soffice.exe")]
+    cands += [Path(v) / "soffice.exe" for v in winsys.hklm_values(r"SOFTWARE\LibreOffice\UNO\InstallPath")]
+    cands += [base / "LibreOffice" / "program" / "soffice.exe" for base in winsys.program_files_dirs()]
+    for c in cands:
+        if c.name.lower() == "soffice.exe" and c.is_absolute() and c.is_file():
+            return c
     return None
 
 
@@ -417,9 +450,13 @@ try {
   $app.AutomationSecurity = 3
   if ($app.AutomationSecurity -ne 3) { throw 'macro-lock' }
   $app.Visible = $false; $app.DisplayAlerts = 0
-  $d = $app.Documents.Open($env:PRUMO_SRC, $false, $true, $false)
-  $d.ExportAsFixedFormat($env:PRUMO_DST, 17)
-  $d.Close([ref]0)
+  $links = $app.Options.UpdateLinksAtOpen
+  $app.Options.UpdateLinksAtOpen = $false
+  try {
+    $d = $app.Documents.Open($env:PRUMO_SRC, $false, $true, $false)
+    $d.ExportAsFixedFormat($env:PRUMO_DST, 17)
+    $d.Close([ref]0)
+  } finally { $app.Options.UpdateLinksAtOpen = $links }
 } finally { $app.Quit() }
 """,
     "Excel.Application": r"""
@@ -429,9 +466,13 @@ try {
   if ($app.AutomationSecurity -ne 3) { throw 'macro-lock' }
   $app.EnableEvents = $false
   $app.Visible = $false; $app.DisplayAlerts = $false
-  $b = $app.Workbooks.Open($env:PRUMO_SRC, 0, $true)
-  $b.ExportAsFixedFormat(0, $env:PRUMO_DST)
-  $b.Close($false)
+  $ask = $app.AskToUpdateLinks
+  $app.AskToUpdateLinks = $false
+  try {
+    $b = $app.Workbooks.Open($env:PRUMO_SRC, 0, $true)
+    $b.ExportAsFixedFormat(0, $env:PRUMO_DST)
+    $b.Close($false)
+  } finally { $app.AskToUpdateLinks = $ask }
 } finally { $app.Quit() }
 """,
     "PowerPoint.Application": r"""
@@ -476,8 +517,16 @@ oor:op="fuse"><value>3</value></prop></item>
 oor:op="fuse"><value>true</value></prop></item>
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="SecureURL" \
 oor:op="fuse"><value/></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" \
+oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" \
+oor:op="fuse"><value>2</value></prop></item>
+<item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" \
+oor:op="fuse"><value>1</value></prop></item>
 </oor:items>
 """
+# "Atualizar vínculos ao carregar: nunca" no Writer (valor 2) e no Calc (valor 1; no Calc o 2 é "perguntar"),
+# conforme officecfg/registry/schema do LibreOffice: o arquivo não busca nada fora dele ao abrir.
 
 
 def libreoffice_profile() -> Path:
@@ -494,9 +543,10 @@ def libreoffice_to_pdf(soffice: Path, src: Path, dest: Path, timeout=240) -> Non
     profile = libreoffice_profile()
     try:
         flags = 0x08000000 if sys.platform == "win32" else 0
-        subprocess.run([str(soffice), f"-env:UserInstallation={profile.as_uri()}", "--headless",
-                        "--convert-to", "pdf", "--outdir", str(out), str(src)],
-                       capture_output=True, timeout=timeout, creationflags=flags)
+        import winsys
+        winsys.run_in_job([str(soffice), f"-env:UserInstallation={profile.as_uri()}", "--headless",
+                           "--convert-to", "pdf", "--outdir", str(out), str(src)],
+                          timeout, capture_output=True, creationflags=flags)
         made = out / (src.stem + ".pdf")
         if not made.exists():
             raise UserError("O LibreOffice não conseguiu converter o arquivo.")
@@ -506,8 +556,17 @@ def libreoffice_to_pdf(soffice: Path, src: Path, dest: Path, timeout=240) -> Non
         shutil.rmtree(profile, ignore_errors=True)
 
 
-def office_document_to_pdf(src: Path, dest: Path) -> bool:
-    """Converte um arquivo do Office. Devolve True se foi a conversão simplificada (sem Office)."""
+def office_document_to_pdf(src: Path, dest: Path, safe_only: bool = False) -> bool:
+    """
+    Converte um arquivo do Office. Devolve True se foi a conversão simplificada (sem Office). Com `safe_only`
+    (arquivo vindo da internet, por escolha do usuário), nunca abre o Office nem o LibreOffice.
+    """
+    if safe_only:
+        if src.suffix.lower() == ".docx":
+            docx_simplified(src, dest)
+            return True
+        from i18n import tr
+        raise UserError(tr("A conversão segura, sem o Office, só existe para arquivos .docx."))
     progid = office_app_for(src)
     if progid:
         office_to_pdf(progid, src, dest)
@@ -528,11 +587,14 @@ def office_document_to_pdf(src: Path, dest: Path) -> bool:
 # --- Conversão de uma lista -------------------------------------------------------------
 
 def convert(paths: list[str | Path], combine_images: bool = False, combined_name: str | None = None,
-            work_dir: Path | None = None, progress=None, dewarp_photos: bool = False) -> Result:
+            work_dir: Path | None = None, progress=None, dewarp_photos: bool = False,
+            safe_only: set[str] | None = None) -> Result:
     """
     Converte os arquivos para PDFs numa pasta temporária (quem chama move para a biblioteca).
     PDFs na lista são ignorados aqui. `progress(i, total, nome)` é chamado antes de cada arquivo.
+    `safe_only`: caminhos que não podem ser abertos pelo Office nem pelo LibreOffice.
     """
+    safe_only = {str(Path(p)) for p in (safe_only or ())}
     work = Path(work_dir or tempfile.mkdtemp(prefix="prumo_conv_"))
     work.mkdir(parents=True, exist_ok=True)
     res = Result()
@@ -560,7 +622,7 @@ def convert(paths: list[str | Path], combine_images: bool = False, combined_name
             elif k == "html":
                 html_to_pdf(_read_text(first), dest, base=first.parent)
             else:
-                if office_document_to_pdf(first, dest):
+                if office_document_to_pdf(first, dest, safe_only=str(first) in safe_only):
                     res.simplified.append(first.name)
             res.created.append(dest)
             res.names.append(name)

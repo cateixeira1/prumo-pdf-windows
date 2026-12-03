@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "Prumo PDF"
-APP_VERSION = "1.16.0"
+APP_VERSION = "1.17.0"
 
 # --- Critérios de classificação de página -----------------------------------
 # São heurísticas, não regras exatas. Ficam aqui para serem ajustadas com
@@ -100,10 +100,17 @@ _use_bundled_tesseract()
 
 
 def find_tesseract() -> Path | None:
-    """Procura o tesseract.exe (primeiro o que vem no pacote), no PATH, no registro e em Arquivos de Programas."""
+    """
+    Procura o tesseract.exe: o que vem no pacote e, só em desenvolvimento e nos testes, no PATH, no registro e
+    em Arquivos de Programas. A versão instalada sempre traz o motor dentro dela e não usa outro: um
+    tesseract.exe numa pasta do PATH ou indicado no registro do usuário seria executado pelo Prumo.
+    """
     bundled = bundled_tesseract_dir()
     if bundled is not None:
         return bundled / "tesseract.exe"
+    import hardening
+    if hardening.is_release():
+        return None
     import winsys
     found = winsys.which("tesseract")
     if found:

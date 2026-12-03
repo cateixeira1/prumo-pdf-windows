@@ -217,8 +217,10 @@ class CoreTests(unittest.TestCase):
 
     def test_password_strength(self):
         import screens
+        # Regras da 1.17.0 (passwords.py): 12 caracteres ou mais; abaixo disso é fraca.
         self.assertEqual(screens.password_strength("1234")[1], "red")
-        self.assertEqual(screens.password_strength("caso2026abc")[1], "orange")
+        self.assertEqual(screens.password_strength("caso2026abc")[1], "red")
+        self.assertEqual(screens.password_strength("caso2026abcx")[1], "orange")
         self.assertEqual(screens.password_strength("Caso2026!Ana")[1], "green")
 
 

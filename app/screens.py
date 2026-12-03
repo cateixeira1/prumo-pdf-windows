@@ -1498,17 +1498,9 @@ def remove_app_password(app):
 # --- Senha no PDF ------------------------------------------------------------------------
 
 def password_strength(pw: str) -> tuple[str, str]:
-    """Força da senha (texto e cor), para orientar: letras maiúsculas e minúsculas, números e símbolos."""
-    if not pw:
-        return ("Dica: misture letras, números e símbolos (ex.: Caso2026!Ana).", "secondary")
-    kinds = sum(bool(f(pw)) for f in (lambda s: any(c.islower() for c in s), lambda s: any(c.isupper() for c in s),
-                                       lambda s: any(c.isdigit() for c in s), lambda s: any(not c.isalnum() for c in s)))
-    score = kinds + (len(pw) >= 8) + (len(pw) >= 12)
-    if len(pw) < 6 or score <= 2:
-        return ("Senha fraca: use 8 ou mais caracteres, com letras e números.", "red")
-    if score <= 4:
-        return ("Senha média. Fica mais forte com mais caracteres, números e símbolos.", "orange")
-    return ("Senha forte.", "green")
+    """Força da senha de PDF (texto e cor). As regras ficam em passwords.py."""
+    import passwords
+    return passwords.strength(pw)
 
 
 PROTECT_FATES = [
@@ -1552,11 +1544,34 @@ def protect_dialog(app, item):
         card.lay.addWidget(e)
     show = QCheckBox("Mostrar a senha")
     show.toggled.connect(lambda on: [e.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password) for e in (pw1, pw2)])
-    card.lay.addWidget(show)
+    gen = TextButton(tr("Gerar senha"))
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.addWidget(show)
+    row.addStretch(1)
+    row.addWidget(gen)
+    card.lay.addLayout(row)
     strength = Label("", 13, 600, "secondary")
     card.lay.addWidget(strength)
     info = Label("", 13, 500, "red")
     card.lay.addWidget(info)
+    generated = Label("", 13, 500, "green")
+    generated.hide()
+    card.lay.addWidget(generated)
+    state = {"generated": None}
+
+    def generate():
+        import passwords
+        pw = passwords.generate()
+        state["generated"] = pw
+        pw1.setText(pw)
+        pw2.setText(pw)
+        show.setChecked(True)
+        passwords.copy_secret(pw)
+        generated.setText(tr("Senha gerada e copiada. Guarde-a no seu gerenciador de senhas; a cópia some "
+                             "da área de transferência em 1 minuto."))
+        generated.show()
+    gen.clicked.connect(generate)
     card.lay.addSpacing(4)
     card.lay.addWidget(Label("E o original, sem senha?", 13, 600))
     fate_group = QButtonGroup(ov)
@@ -1578,7 +1593,8 @@ def protect_dialog(app, item):
         r.toggled.connect(lambda _on: show_fate())
     show_fate()
     warn = Label("Importante: se você esquecer a senha, não há como abrir o PDF, nem pelo Prumo. Guarde a senha "
-                 "num lugar seguro. Evite acentos e “ç” na senha: alguns leitores de PDF não os entendem.",
+                 "num gerenciador de senhas e mande-a por um canal diferente do PDF (se o PDF vai por e-mail, a "
+                 "senha vai por mensagem). Evite acentos e “ç” na senha: alguns leitores de PDF não os entendem.",
                  13, 500, "orange")
     card.lay.addWidget(warn)
     wrap = QVBoxLayout()
@@ -1592,18 +1608,21 @@ def protect_dialog(app, item):
     ov.focus_widget = pw1
 
     def check():
+        import passwords
         a, b = pw1.text(), pw2.text()
+        weak = passwords.problem(a) if a else None
         msg = ""
-        if a and len(a) < 4:
-            msg = "Use pelo menos 4 caracteres."
+        if weak:
+            msg = weak
         elif b and a != b:
             msg = "As senhas não são iguais."
-        info.setText(msg)
+        info.setText(tr(msg) if msg else "")
+        generated.setVisible(bool(a) and a == b == state["generated"])
         label, color = password_strength(a)
         strength.role = color
         strength._apply()
-        strength.setText(label)
-        btn.setEnabled(bool(a) and a == b and len(a) >= 4)
+        strength.setText(tr(label))
+        btn.setEnabled(bool(a) and a == b and weak is None)
     pw1.textChanged.connect(check)
     pw2.textChanged.connect(check)
     btn.clicked.connect(lambda: ov.done(True))
@@ -2564,7 +2583,8 @@ class SettingsScreen(Screen):
         on = app.lock_enabled
         card.lay.addLayout(status_row("lock" if on else "lock_open", "purple" if on else "secondary",
                                       "Senha para abrir o Prumo: ligada" if on else "Senha para abrir o Prumo: desligada",
-                                      "O Prumo pede a senha ao abrir e depois de um tempo sem uso (Ctrl+L bloqueia na hora)."
+                                      "O Prumo pede a senha ao abrir, depois de um tempo sem uso e quando o Windows é "
+                                      "bloqueado (Ctrl+L bloqueia na hora)."
                                       if on else "Qualquer pessoa com acesso a este computador abre o Prumo."))
         row = QHBoxLayout()
         if on:
@@ -2582,6 +2602,14 @@ class SettingsScreen(Screen):
             idle.currentIndexChanged.connect(lambda _i: (app.set_setting("app_lock_idle", idle.currentData()),
                                                          app._restart_idle()))
             card.lay.addWidget(idle)
+        hide = QCheckBox("Esconder o Prumo em capturas e compartilhamentos de tela")
+        hide.setChecked(str(app.setting("hide_from_capture", "false")).lower() in ("true", "1"))
+        hide.toggled.connect(lambda v: (app.set_setting("hide_from_capture", "true" if v else "false"),
+                                        app.apply_capture_protection()))
+        card.lay.addWidget(hide)
+        card.lay.addWidget(Label(
+            "Ligado, a janela do Prumo aparece preta em capturas de tela, gravações e reuniões por vídeo, inclusive "
+            "para programas maliciosos que tiram fotos da tela.", 13, 400, "secondary"))
         card.lay.addWidget(Label(
             "A senha bloqueia a tela do Prumo. Os PDFs continuam como arquivos comuns na pasta da biblioteca: para "
             "proteger um arquivo em si (por exemplo, antes de enviar), use “Proteger com senha” na tela do PDF, que "

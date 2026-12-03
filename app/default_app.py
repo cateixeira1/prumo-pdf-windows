@@ -18,7 +18,8 @@ STORE_APP_ID = "PrumoPDF"
 def is_packaged() -> bool:
     """Rodando como pacote MSIX (Microsoft Store)?"""
     exe = str(Path(sys.executable).resolve()).lower()
-    return "\\windowsapps\\" in exe or bool(os.environ.get("PRUMO_FORCE_PACKAGED"))
+    import hardening
+    return "\\windowsapps\\" in exe or bool(hardening.test_env("PRUMO_FORCE_PACKAGED"))
 
 
 def default_pdf_exe() -> str | None:
@@ -57,7 +58,8 @@ def settings_uri() -> str:
 
 def should_offer(setting) -> bool:
     """Pergunta no máximo uma vez por versão do aplicativo, e nunca de novo se o usuário disser que não quer."""
-    if os.name != "nt" or os.environ.get("PRUMO_NO_PROMPTS"):
+    import hardening
+    if os.name != "nt" or hardening.test_env("PRUMO_NO_PROMPTS"):
         return False
     if str(setting("default_pdf_prompt", "ask")) == "never":
         return False

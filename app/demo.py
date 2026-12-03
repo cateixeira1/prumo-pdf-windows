@@ -205,12 +205,16 @@ def apply_screen(win, screen: str):
                 t.selection_done()
         QTimer.singleShot(500, mark_some)
     elif screen == "sign":
-        import os
         import tempfile
-        os.environ["PRUMO_CERT_DIR"] = tempfile.mkdtemp(prefix="prumo_cert_demo_")
-        os.environ["PRUMO_A1_STORE"] = "file"        # demonstração: não mexe nos certificados do Windows
+
+        import hardening
+        cert_dir = tempfile.mkdtemp(prefix="prumo_cert_demo_")
+        # Demonstração: não mexe nos certificados do Windows. Ajuste interno, e não variável de ambiente,
+        # porque a versão instalada ignora as variáveis de teste.
+        hardening.set_internal("PRUMO_CERT_DIR", cert_dir)
+        hardening.set_internal("PRUMO_A1_STORE", "file")
         import signing
-        pfx = Path(os.environ["PRUMO_CERT_DIR"]) / "demo.pfx"
+        pfx = Path(cert_dir) / "demo.pfx"
         pfx.write_bytes(demo_pfx("ANA DE SOUZA", "demo"))
         signing.import_a1(pfx, "demo")
         pfx.unlink()

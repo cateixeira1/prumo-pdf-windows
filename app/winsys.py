@@ -112,3 +112,140 @@ def use_safe_cwd() -> None:
         os.chdir(program_dir())
     except OSError:
         pass
+
+
+# FOLDERID_ProgramFiles e FOLDERID_ProgramFilesX86. A variável de ambiente ProgramFiles não serve: uma
+# variável de usuário com o mesmo nome (que qualquer programa da conta pode criar) tem precedência.
+_FOLDERIDS = ("{905E63B6-C1BF-494E-B29C-65B732D3D21A}", "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}")
+
+
+@lru_cache(maxsize=None)
+def program_files_dirs() -> tuple[Path, ...]:
+    """Arquivos de Programas (64 e 32 bits), pelo Windows (SHGetKnownFolderPath)."""
+    out: list[Path] = []
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class GUID(ctypes.Structure):
+                _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                            ("Data4", ctypes.c_ubyte * 8)]
+
+            shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
+            ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(GUID)]
+            shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+                                                     ctypes.POINTER(ctypes.c_wchar_p)]
+            ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+            for fid in _FOLDERIDS:
+                guid = GUID()
+                if ole32.CLSIDFromString(fid, ctypes.byref(guid)) != 0:
+                    continue
+                p = ctypes.c_wchar_p()
+                if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(p)) == 0 and p.value:
+                    out.append(Path(p.value))
+                ole32.CoTaskMemFree(p)
+        except Exception:  # noqa: BLE001
+            pass
+    if not out:
+        for env in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+            if os.environ.get(env):
+                out.append(Path(os.environ[env]))
+    seen: list[Path] = []
+    for p in out:
+        if p not in seen:
+            seen.append(p)
+    return tuple(seen)
+
+
+def hklm_values(subkey: str, value: str = "") -> list[str]:
+    """Valores de texto de HKEY_LOCAL_MACHINE (vistas de 64 e 32 bits). Só administradores gravam ali."""
+    if os.name != "nt":
+        return []
+    import winreg
+    out: list[str] = []
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey, 0, winreg.KEY_READ | view) as k:
+                v, kind = winreg.QueryValueEx(k, value)
+                if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and v and v not in out:
+                    out.append(str(v))
+        except OSError:
+            continue
+    return out
+
+
+def network_host(path) -> str | None:
+    """
+    Nome do computador de um caminho de rede (\\\\servidor\\pasta\\arquivo.pdf), ou None se o caminho é local.
+    Abrir um caminho de rede faz o Windows se apresentar àquele computador com as credenciais do usuário.
+    """
+    s = str(path).replace("/", "\\")
+    if s.startswith("\\\\?\\UNC\\"):
+        s = "\\\\" + s[8:]
+    elif s.startswith(("\\\\?\\", "\\\\.\\")):
+        rest = s[4:]
+        return None if len(rest) >= 2 and rest[1] == ":" else (rest.split("\\", 1)[0] or "?")
+    if s.startswith("\\\\"):
+        host = s[2:].split("\\", 1)[0]
+        return host or "?"
+    return None
+
+
+def run_in_job(cmd: list[str], timeout: float, **kwargs):
+    """
+    subprocess.run num Job Object do Windows: se o tempo acabar (ou o Prumo fechar), o programa e todos os
+    que ele abriu são encerrados juntos. O LibreOffice, por exemplo, abre o soffice.bin, que o
+    subprocess.run sozinho deixaria rodando. Fora do Windows, é o subprocess.run de sempre.
+    """
+    import subprocess
+    if os.name != "nt":
+        return subprocess.run(cmd, timeout=timeout, **kwargs)
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_ulonglong) for n in ("r", "w", "o", "rb", "wb", "ob")]
+
+    class BASIC(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class EXTENDED(ctypes.Structure):
+        _fields_ = [("Basic", BASIC), ("Io", IO_COUNTERS), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return subprocess.run(cmd, timeout=timeout, **kwargs)
+    try:
+        info = EXTENDED()
+        info.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))   # Extended Limit Info
+        capture = kwargs.pop("capture_output", False)
+        if capture:
+            kwargs.setdefault("stdout", subprocess.PIPE)
+            kwargs.setdefault("stderr", subprocess.PIPE)
+        proc = subprocess.Popen(cmd, **kwargs)
+        k32.AssignProcessToJobObject(job, wintypes.HANDLE(int(proc._handle)))
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            k32.TerminateJobObject(job, 1)
+            proc.communicate()
+            raise
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    finally:
+        k32.CloseHandle(job)          # com KILL_ON_JOB_CLOSE, nada do que o programa abriu sobra

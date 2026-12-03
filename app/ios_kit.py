@@ -1260,12 +1260,14 @@ class LockOverlay(QWidget):
         self.field.setFocus()
 
     def _try(self):
-        if self.verify(self.field.text()):
+        result = self.verify(self.field.text())
+        if result is True:
             self.hide()
             self.field.clear()
             self.unlocked.emit()
         else:
-            self.error.setText("Senha incorreta.")
+            # `verify` pode devolver um texto (por exemplo, a espera depois de muitas tentativas erradas)
+            self.error.setText(result if isinstance(result, str) else "Senha incorreta.")
             self.field.selectAll()
 
 

@@ -78,3 +78,6 @@ ZIP (*.zip)
 {}-{}.png
 # Fontes das caixas de texto dos formulários
 Times
+# 1.17.0: formatos da área de transferência do Windows e fluxo de marca da internet (não aparecem na tela)
+application/x-qt-windows-mime;value="{}"
+{}:Zone.Identifier

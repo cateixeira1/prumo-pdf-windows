@@ -233,7 +233,7 @@ def _answer_protect(w, fate_title, seen):
             QTimer.singleShot(100, step)
             return
         for e in ov.findChildren(QLineEdit):
-            e.setText("Sigilo#2026")
+            e.setText("Sigilo#2026-ok")    # 12+ caracteres (regra da 1.17.0)
         radios = ov.findChildren(QRadioButton)
         seen.extend(r.text() for r in radios)
         next(r for r in radios if r.text() == fate_title).setChecked(True)

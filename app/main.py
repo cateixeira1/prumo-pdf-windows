@@ -182,12 +182,43 @@ def _app_setup():
 
 
 def _server_name() -> str:
+    """
+    Nome do canal local. No Windows leva o SID do usuário: o nome de usuário pode variar (maiúsculas, conta
+    da Microsoft) e o canal de outro usuário do mesmo computador fica com outro nome.
+    """
+    import winsec
+    sid = winsec.current_user_sid()
+    if sid:
+        return f"PrumoPDF-{sid}"
     import getpass
     try:
         user = getpass.getuser()
     except Exception:
         user = "usuario"
     return f"PrumoPDF-{user}"
+
+
+# Mensagem do canal: no máximo 64 KB e 500 caminhos. O Windows abre um processo por arquivo selecionado;
+# mesmo uma seleção grande cabe folgada.
+MAX_MESSAGE = 64 * 1024
+MAX_PATHS = 500
+
+
+def clean_message(msg) -> dict[str, list[str]]:
+    """Só listas de caminhos absolutos em texto; qualquer outra coisa recebida pelo canal é descartada."""
+    out: dict[str, list[str]] = {"open": [], "convert": []}
+    if not isinstance(msg, dict):
+        return out
+    for key in out:
+        items = msg.get(key)
+        if not isinstance(items, list):
+            continue
+        for p in items:
+            if isinstance(p, str) and 0 < len(p) <= 32767 and "\0" not in p and os.path.isabs(p):
+                out[key].append(p)
+            if len(out["open"]) + len(out["convert"]) >= MAX_PATHS:
+                return out
+    return out
 
 
 _MUTEX = None
@@ -214,9 +245,15 @@ def _send_to_running(message: dict) -> bool:
     import json
 
     from PySide6.QtNetwork import QLocalSocket
+
+    import winsec
     sock = QLocalSocket()
     sock.connectToServer(_server_name())
     if not sock.waitForConnected(400):
+        return False
+    if not winsec.trusted_peer(int(sock.socketDescriptor()), peer_is_server=True):
+        # Outro programa (ou outro usuário) criou um canal com este nome: os caminhos não são entregues a ele.
+        sock.abort()
         return False
     sock.write(json.dumps(message).encode("utf-8") + b"\n")   # a quebra de linha marca o fim da mensagem
     sock.flush()
@@ -244,8 +281,13 @@ def start_instance_server(window, delay_ms: int = 700):
 
     from PySide6.QtCore import QTimer
     from PySide6.QtNetwork import QLocalServer
+
+    import winsec
     server = QLocalServer(window)
-    if not server.listen(_server_name()):
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)   # só o mesmo usuário se conecta
+    if not server.listen(_server_name()) and sys.platform != "win32":
+        # Fora do Windows, o canal é um arquivo que pode ter sobrado de um processo encerrado. No Windows,
+        # o Prumo nunca apaga um canal de outro processo: sem o canal, só a janela única deixa de funcionar.
         QLocalServer.removeServer(_server_name())
         server.listen(_server_name())
     pending = {"open": [], "convert": []}
@@ -269,17 +311,25 @@ def start_instance_server(window, delay_ms: int = 700):
         import time
         while server.hasPendingConnections():
             conn = server.nextPendingConnection()
+            if not winsec.trusted_peer(int(conn.socketDescriptor()), peer_is_server=False):
+                conn.abort()                              # não é o PrumoPDF.exe deste usuário
+                conn.deleteLater()
+                continue
             buf = bytearray(bytes(conn.readAll()))
             # A mensagem é pequena e chega logo depois da conexão: espera por ela (no máximo 2 s)
             # em vez de depender do aviso de "dados chegaram", que no Windows pode se perder.
             end = time.monotonic() + 2.0
-            while not buf.endswith(b"\n") and time.monotonic() < end:
+            while not buf.endswith(b"\n") and time.monotonic() < end and len(buf) <= MAX_MESSAGE:
                 if conn.waitForReadyRead(100):
                     buf.extend(bytes(conn.readAll()))
+            if len(buf) > MAX_MESSAGE:
+                conn.abort()
+                conn.deleteLater()
+                continue
             try:
-                msg = json.loads(bytes(buf).decode("utf-8").strip() or "{}")
+                msg = clean_message(json.loads(bytes(buf).decode("utf-8").strip() or "{}"))
             except ValueError:
-                msg = {}
+                msg = clean_message(None)
             if buf.endswith(b"\n"):
                 conn.write(b"ok\n")                       # confirma: o outro processo já pode sair
                 conn.flush()
@@ -442,8 +492,14 @@ def self_test(report_file: str) -> int:
         result["locales"] = {c: len(i18n.load_catalog(c)) for c in i18n.CODES[1:]}
         i18n.set_language("pt")
         result["ocr_jobs"] = machine.ocr_jobs(False, m)
+        import hardening
+        hard = hardening.status()
+        result["hardening"] = hard
+        # Na versão montada, as duas proteções do processo têm de ter sido aplicadas (Windows 10 ou mais novo).
+        hard_ok = not hard.get("release") or (hard.get("dll_search_restricted") is True
+                                              and hard.get("image_load_policy") is True)
         result["ok"] = (bool(result["tessdata"]) and bool(result["icon"]) and result["heic"] is True and result["dewarp"]
-                        and result["qt_translations"] and min(result["locales"].values()) > 0)
+                        and result["qt_translations"] and min(result["locales"].values()) > 0 and hard_ok)
     except Exception as exc:
         result["ok"] = False
         result["error"] = repr(exc)
@@ -453,6 +509,8 @@ def self_test(report_file: str) -> int:
 
 
 def main() -> int:
+    import hardening
+    hardening.harden_process()     # antes do Qt: variáveis de teste, plug-ins do Qt, busca de DLLs
     args = sys.argv[1:]
     if args[:1] == ["--ocr-worker"] and len(args) >= 2:
         return run_worker(args[1])

@@ -63,6 +63,27 @@ jobs:
           if ($noise) { Write-Output "::warning::Mensagens de erro na saída dos testes: $($noise -join ' | ')" }
           exit $rc
 
+      - name: OCR com o aplicativo montado (PrumoPDF.exe)
+        # A versão montada aplica proteções que o Python solto dos testes não aplica (busca de DLLs sem o
+        # PATH, 1.17.0). Este passo confere que o processo de OCR do .exe continua funcionando com elas.
+        id: frozen
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 10
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $work = Join-Path $env:RUNNER_TEMP "ocr_frozen"
+          New-Item -ItemType Directory -Force $work | Out-Null
+          & .venv\Scripts\python.exe -c "import sys; sys.path.insert(0,'tests'); from pathlib import Path; from fixtures import scanned_pdf; scanned_pdf(Path(r'$work\scan.pdf'), 1)"
+          $job = @{ input = "$work\scan.pdf"; output = "$work\out.pdf"; status_file = "$work\status.jsonl"; language = "por";
+                    max_precision = $false; jobs = 2; deskew = $true; allow_signed = $false; save_txt = $false } | ConvertTo-Json
+          [System.IO.File]::WriteAllText("$work\job.json", $job, (New-Object System.Text.UTF8Encoding($false)))
+          $p = Start-Process -FilePath "dist\PrumoPDF\PrumoPDF.exe" -ArgumentList "--ocr-worker", "`"$work\job.json`"" -PassThru
+          if (-not $p.WaitForExit(300000)) { $p.Kill() }
+          if (Test-Path "$work\status.jsonl") { Copy-Item "$work\status.jsonl" "$env:OUT\logs\ocr-frozen-status.jsonl" }
+          if (Test-Path "$work\out.pdf") { "OCR no PrumoPDF.exe: OK" }
+          else { Write-Output "::error::O OCR do PrumoPDF.exe não gerou o PDF."; exit 1 }
+
       - name: Medidas de tamanho e velocidade
         id: measure
         if: always() && steps.build.outcome == 'success'
@@ -136,6 +157,7 @@ jobs:
           "build=${{ steps.build.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           "test=${{ steps.test.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           "screenshots=${{ steps.shots.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
+          "frozen_ocr=${{ steps.frozen.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           $setup = Get-ChildItem "dist\PrumoPDF_Setup_*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($setup) {
             & .venv\Scripts\python.exe build\ci_publish.py $setup.FullName "$env:OUT\setup"
@@ -151,7 +173,9 @@ jobs:
           git push -qf "https://x-access-token:$env:GITHUB_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" windows-output
 
       - name: Publicar o instalador na página de versões
-        if: steps.build.outcome == 'success' && steps.test.outcome == 'success'
+        # Só a branch main publica (1.17.0). Rodar o workflow à mão numa branch de trabalho testa e gera o
+        # instalador (branch windows-output), mas não troca a versão que os usuários baixam.
+        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && steps.test.outcome == 'success' && steps.frozen.outcome == 'success'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

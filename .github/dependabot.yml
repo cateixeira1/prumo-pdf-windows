@@ -1,0 +1,10 @@
+# Avisa (por pedido de mudança) quando sai versão nova de uma ação usada nos workflows, mantendo a fixação por
+# hash de commit. As bibliotecas do Python ficam no build/requirements.lock (com SHA-256) e são conferidas
+# toda semana pelo workflow "Segurança - dependências conhecidas" (auditoria.yml).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

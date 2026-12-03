@@ -118,7 +118,8 @@ class CertInfo:
 
 
 def cert_dir() -> Path:
-    custom = os.environ.get("PRUMO_CERT_DIR")
+    import hardening
+    custom = hardening.test_env("PRUMO_CERT_DIR")
     if custom:
         return Path(custom)
     from library import local_data_dir
@@ -175,9 +176,11 @@ def store_mode() -> str:
     """
     "windows": o A1 vai para o Windows com a chave não exportável (padrão no Windows).
     "file": cópia do .pfx na pasta do Prumo (outros sistemas, testes e demonstração: PRUMO_A1_STORE=file).
+    Na versão instalada, PRUMO_A1_STORE não é lida do ambiente (hardening.test_env).
     """
+    import hardening
     import wincert
-    mode = os.environ.get("PRUMO_A1_STORE", "windows")
+    mode = hardening.test_env("PRUMO_A1_STORE") or "windows"
     return "windows" if mode == "windows" and wincert.available() else "file"
 
 
@@ -209,10 +212,11 @@ def import_a1_windows(data: bytes, password: str, hwnd: int | None = None) -> Ce
         if known.thumbprint == thumb and wincert.key_state(known.provider, known.key_name) is not None:
             return known                                 # já está no Windows
     name, _doc = _name_of(cert)
-    protect = os.environ.get("PRUMO_CERT_NO_UI") != "1"
+    import hardening
+    protect = hardening.test_env("PRUMO_CERT_NO_UI") != "1"
     try:
         imp = wincert.import_pfx(data, password, protect=protect, hwnd=hwnd,
-                                 use_tpm=os.environ.get("PRUMO_CERT_NO_TPM") != "1",
+                                 use_tpm=hardening.test_env("PRUMO_CERT_NO_TPM") != "1",
                                  title=i18n.tr("Prumo PDF: senha do certificado"),
                                  description=i18n.trf("Senha para assinar com o certificado de {}", i18n.raw(name)))
     except wincert.WinCertError as exc:

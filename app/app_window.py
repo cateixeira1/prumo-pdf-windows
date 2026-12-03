@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QSettings, Qt, QTimer, QUrl
@@ -70,7 +71,7 @@ class MainWindow(QMainWindow):
     def _setup_lock(self):
         from PySide6.QtCore import QEvent as _E
         from ios_kit import LockOverlay
-        self.lock = LockOverlay(self, self._verify_lock, self._forgot_lock)
+        self.lock = LockOverlay(self, self._try_unlock, self._forgot_lock)
         self.lock.hide()
         self.lock.unlocked.connect(self._after_unlock)
         self._pending_external = None
@@ -81,7 +82,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)
         QShortcut(QKeySequence("Ctrl+L"), self, self.lock_now)
         if self.lock_enabled:
-            self.lock.show_lock()
+            self._show_lock()
         self._restart_idle()
 
     @property
@@ -96,6 +97,29 @@ class MainWindow(QMainWindow):
         import security
         return security.verify_password(password, self.setting("app_lock_hash", ""))
 
+    # Depois de 5 erros seguidos na tela de trava, cada nova tentativa espera: 5 s, 10 s, 20 s... até 5 min.
+    # A contagem fica nos ajustes, então fechar e abrir o Prumo não zera a espera.
+    LOCK_FREE_TRIES, LOCK_FIRST_WAIT, LOCK_MAX_WAIT = 5, 5, 300
+
+    def _try_unlock(self, password: str):
+        """Para a tela de trava: True (certa), False (errada) ou o texto a mostrar quando há espera."""
+        import time
+        now = time.time()
+        until = float(self.setting("app_lock_wait_until", 0) or 0)
+        if now < until:
+            return trf("Muitas tentativas. Tente de novo em {} s.", int(until - now) + 1)
+        if self._verify_lock(password):
+            self.set_setting("app_lock_failures", 0)
+            self.set_setting("app_lock_wait_until", 0)
+            return True
+        fails = int(self.setting("app_lock_failures", 0) or 0) + 1
+        self.set_setting("app_lock_failures", fails)
+        if fails >= self.LOCK_FREE_TRIES:
+            wait = min(self.LOCK_MAX_WAIT, self.LOCK_FIRST_WAIT * 2 ** (fails - self.LOCK_FREE_TRIES))
+            self.set_setting("app_lock_wait_until", now + wait)
+            return trf("Senha incorreta. Aguarde {} s para tentar de novo.", wait)
+        return False
+
     def _forgot_lock(self):
         alert(self, "Esqueceu a senha do Prumo?",
               "Por segurança, não há como ver a senha. Dá para desfazer o bloqueio apagando a senha dos ajustes "
@@ -105,7 +129,61 @@ class MainWindow(QMainWindow):
 
     def lock_now(self):
         if self.lock_enabled and not self.is_locked:
-            self.lock.show_lock()
+            self._show_lock()
+
+    def _show_lock(self):
+        # As telas ficam escondidas por baixo da trava, e não só cobertas: programas que leem a janela pelas
+        # funções de acessibilidade do Windows não veem nomes de arquivos nem o texto do PDF aberto.
+        self.stack.hide()
+        self.lock.show_lock()
+
+    # --- Windows: travar junto com o Windows e esconder das capturas de tela ---
+    _WM_WTSSESSION_CHANGE, _WTS_SESSION_LOCK = 0x02B1, 0x7
+    _WM_POWERBROADCAST, _PBT_APMSUSPEND = 0x0218, 0x4
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if sys.platform != "win32":
+            return
+        hwnd = int(self.winId())
+        if getattr(self, "_wts_hwnd", None) != hwnd:
+            try:  # avisos de bloqueio da sessão do Windows (Win+L, tampa fechada, troca de usuário)
+                import ctypes
+                if ctypes.windll.wtsapi32.WTSRegisterSessionNotification(hwnd, 0):   # NOTIFY_FOR_THIS_SESSION
+                    self._wts_hwnd = hwnd
+            except Exception:  # noqa: BLE001
+                pass
+        self.apply_capture_protection()
+
+    def nativeEvent(self, event_type, message):
+        if sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG":
+            try:
+                from ctypes import wintypes
+                msg = wintypes.MSG.from_address(int(message))
+                if (msg.message == self._WM_WTSSESSION_CHANGE and msg.wParam == self._WTS_SESSION_LOCK) or \
+                        (msg.message == self._WM_POWERBROADCAST and msg.wParam == self._PBT_APMSUSPEND):
+                    QTimer.singleShot(0, self.lock_now)
+            except Exception:  # noqa: BLE001
+                pass
+        return super().nativeEvent(event_type, message)
+
+    def apply_capture_protection(self) -> bool:
+        """
+        Com o ajuste ligado, a janela sai preta (ou some) em capturas de tela, gravações e compartilhamentos
+        de tela (SetWindowDisplayAffinity; WDA_EXCLUDEFROMCAPTURE desde o Windows 10 versão 2004).
+        """
+        if sys.platform != "win32":
+            return False
+        on = str(self.setting("hide_from_capture", "false")).lower() in ("true", "1")
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            hwnd = int(self.winId())
+            if not on:
+                return bool(user32.SetWindowDisplayAffinity(hwnd, 0))
+            return bool(user32.SetWindowDisplayAffinity(hwnd, 0x11) or user32.SetWindowDisplayAffinity(hwnd, 0x1))
+        except Exception:  # noqa: BLE001
+            return False
 
     def _restart_idle(self):
         minutes = int(self.setting("app_lock_idle", 10) or 0)
@@ -115,6 +193,7 @@ class MainWindow(QMainWindow):
             self._idle.stop()
 
     def _after_unlock(self):
+        self.stack.show()
         self._restart_idle()
         if self._pending_external:
             o, c = self._pending_external
@@ -455,11 +534,14 @@ class MainWindow(QMainWindow):
                 if ans != 1:
                     return []
                 name = text.strip() or default
+        paths, safe_only = self._confirm_internet_office(paths)
+        if not paths:
+            return []
         title = "Convertendo em PDF…"
         try:
             res = self.run_with_progress(title, lambda progress: convert.convert(
                 paths, combine_images=combine, combined_name=name, work_dir=self.lib.temp_path().with_suffix(""),
-                progress=progress, dewarp_photos=bool(self.setting("dewarp_photos", False))))
+                progress=progress, dewarp_photos=bool(self.setting("dewarp_photos", False)), safe_only=safe_only))
         except Exception as exc:  # noqa: BLE001
             self.show_error(f"{type(exc).__name__}: {exc}")
             return []
@@ -497,6 +579,32 @@ class MainWindow(QMainWindow):
         self.toast(msg, "Abrir" if len(items) == 1 else None,
                    (lambda: self.open_document(first.id)) if len(items) == 1 else None)
         return items
+
+    def _confirm_internet_office(self, paths):
+        """
+        Arquivos do Office baixados da internet: a automação abre o arquivo fora do Modo de Exibição Protegido
+        do Office (que protege quem abre um anexo com dois cliques). Antes de converter, o Prumo avisa e pede
+        confirmação; para .docx, oferece a conversão sem o Office. Devolve (caminhos, caminhos só sem Office).
+        """
+        import convert
+        risky = [p for p in paths if convert.needs_office_app(p) and convert.from_internet(p)]
+        if not risky:
+            return paths, set()
+        names = ", ".join(f"“{p.name}”" for p in risky[:3]) + ("…" if len(risky) > 3 else "")
+        docx_only = all(p.suffix.lower() == ".docx" for p in risky)
+        message = trf("{} veio da internet. Para converter, o Prumo abre o arquivo no Office (ou no LibreOffice) "
+                      "fora do Modo de Exibição Protegido, e um arquivo malicioso pode explorar falhas desses "
+                      "programas. Converta só se você confia em quem mandou.", names)
+        buttons = [("Cancelar", "cancel"), ("Converter mesmo assim", "destructive")]
+        if docx_only:
+            message += " " + tr("A conversão segura não usa o Office, mas o layout pode mudar.")
+            buttons.append(("Conversão segura", "default"))
+        idx = alert(self, "Arquivo baixado da internet", message, buttons)
+        if idx == 1:
+            return paths, set()
+        if idx == 2:
+            return paths, {str(p) for p in risky}
+        return [p for p in paths if p not in risky], set()
 
     def copy_files(self, paths):
         mime = QMimeData()
@@ -727,6 +835,7 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        open_paths, convert_paths = self._confirm_network_paths(open_paths, convert_paths)
         pdfs = [Path(p) for p in open_paths if str(p).lower().endswith(".pdf") and Path(p).is_file()]
         others = [Path(p) for p in list(open_paths) + list(convert_paths)
                   if convert.is_convertible(p) and Path(p).is_file()]
@@ -747,6 +856,25 @@ class MainWindow(QMainWindow):
             self.read(opened)
         elif len(pdfs) > 1:
             self.toast(trf("{} PDFs abertos na biblioteca (Sem pasta).", len(pdfs)))
+
+    def _confirm_network_paths(self, open_paths, convert_paths):
+        """
+        Arquivos em outro computador da rede (\\\\servidor\\...) só com confirmação: só de conferir se o arquivo
+        existe, o Windows já se apresenta àquele computador com as credenciais do usuário.
+        """
+        import winsys
+        hosts = sorted({h for p in list(open_paths) + list(convert_paths) if (h := winsys.network_host(p))})
+        if not hosts:
+            return list(open_paths), list(convert_paths)
+        idx = alert(self, "Abrir arquivos de outro computador?",
+                    trf("Estes arquivos estão em outro computador da rede ({}). Abra só se você reconhece "
+                        "esse endereço.", ", ".join(hosts)),
+                    [("Cancelar", "cancel"), ("Abrir", "default")])
+        if idx == 1:
+            return list(open_paths), list(convert_paths)
+        return ([p for p in open_paths if not winsys.network_host(p)],
+                [p for p in convert_paths if not winsys.network_host(p)])
+
     def _swap_library(self, root: str):
         from screens import HomeScreen, SettingsScreen
         self.hub.shutdown()

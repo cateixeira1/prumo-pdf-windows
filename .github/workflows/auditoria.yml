@@ -1,0 +1,31 @@
+name: Segurança - dependências conhecidas
+
+# Toda segunda-feira (e quando chamado à mão): confere as versões exatas do build/requirements.lock contra
+# os bancos de falhas conhecidas do PyPI (pip-audit). Uma falha nova no PDFium (pypdfium2), qpdf (pikepdf),
+# Pillow, libheif (pillow-heif), lxml ou PySide6 faz este workflow falhar, e o GitHub avisa por e-mail.
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch: {}
+  push:
+    paths:
+      - build/requirements.lock
+      - .github/workflows/auditoria.yml
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+
+      - name: Conferir as bibliotecas com falhas conhecidas
+        run: |
+          python3 -m venv /tmp/audit
+          /tmp/audit/bin/pip install --quiet "pip-audit==2.9.0"
+          /tmp/audit/bin/pip-audit -r build/requirements.lock --no-deps --disable-pip --progress-spinner off \
+            --desc on

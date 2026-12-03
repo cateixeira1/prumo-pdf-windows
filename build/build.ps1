@@ -25,9 +25,22 @@ function Fail($text) { Write-Host ""; Write-Host "ERRO: $text" -ForegroundColor 
 Step "Verificando o uv (gerenciador de Python)"
 $uv = Get-Command uv -ErrorAction SilentlyContinue
 if (-not $uv) {
-    Write-Host "Instalando o uv..."
-    powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
-    $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+    # Versão fixa, conferida por SHA-256 antes de rodar (1.17.0). Antes, o script de instalação do site do uv
+    # era baixado e executado sem conferência, antes de qualquer outra verificação da montagem.
+    $uvVersion = "0.11.32"
+    $uvSha256 = "acfde570451cfdb8689fa159a138ee805ba4e241c466432750302c86254b0984"
+    Write-Host "Instalando o uv $uvVersion..."
+    $uvZip = Join-Path $env:TEMP "uv-$uvVersion-windows.zip"
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/astral-sh/uv/releases/download/$uvVersion/uv-x86_64-pc-windows-msvc.zip" -OutFile $uvZip
+    if ((Get-FileHash $uvZip -Algorithm SHA256).Hash.ToLower() -ne $uvSha256) {
+        Remove-Item $uvZip -ErrorAction SilentlyContinue
+        Fail "O uv baixado não confere com a soma SHA-256 esperada."
+    }
+    $uvDir = Join-Path $env:USERPROFILE ".local\bin"
+    New-Item -ItemType Directory -Force $uvDir | Out-Null
+    Expand-Archive -Path $uvZip -DestinationPath $uvDir -Force
+    Remove-Item $uvZip -ErrorAction SilentlyContinue
+    $env:Path = "$uvDir;$env:Path"
     $uv = Get-Command uv -ErrorAction SilentlyContinue
     if (-not $uv) { Fail "Não foi possível instalar o uv. Feche esta janela, abra de novo e tente outra vez." }
 }
