@@ -10,9 +10,8 @@ Edge). Sem nenhuma "capacidade", o processo:
 O Job Object limita a memória, impede o processo de criar outros processos e encerra o leitor junto com
 o Prumo. As políticas de mitigação recusam DLLs da rede ou de baixa integridade.
 
-Plano B (Windows onde o AppContainer falha): o mesmo processo com um token de baixa integridade, sem os
-privilégios do usuário. Ele não consegue gravar nos arquivos do usuário, mas ainda pode lê-los e acessar a
-rede; por isso o Prumo informa o nível de isolamento na autoconferência.
+Sem AppContainer (Windows onde ele não abre): o leitor roda como processo comum, ainda no Job Object e com
+as mitigações, mas sem o isolamento de arquivos e rede; a autoconferência informa o nível.
 """
 
 from __future__ import annotations
@@ -112,14 +111,6 @@ class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
                 ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
 
 
-class SID_AND_ATTRIBUTES(ctypes.Structure):
-    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
-
-
-class TOKEN_MANDATORY_LABEL(ctypes.Structure):
-    _fields_ = [("Label", SID_AND_ATTRIBUTES)]
-
-
 def _dlls():
     # Instâncias próprias: não mexem nas assinaturas de quem usa ctypes.windll no mesmo processo.
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -163,22 +154,8 @@ def _dlls():
     k32.LocalFree.restype = P
     adv.ConvertSidToStringSidW.argtypes = [P, ctypes.POINTER(wintypes.LPWSTR)]
     adv.ConvertSidToStringSidW.restype = B
-    adv.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(P)]
-    adv.ConvertStringSidToSidW.restype = B
     adv.FreeSid.argtypes = [P]
     adv.FreeSid.restype = P
-    adv.GetLengthSid.argtypes = [P]
-    adv.GetLengthSid.restype = D
-    adv.OpenProcessToken.argtypes = [H, D, ctypes.POINTER(H)]
-    adv.OpenProcessToken.restype = B
-    adv.CreateRestrictedToken.argtypes = [H, D, D, P, D, P, D, P, ctypes.POINTER(H)]
-    adv.CreateRestrictedToken.restype = B
-    adv.SetTokenInformation.argtypes = [H, ctypes.c_int, P, D]
-    adv.SetTokenInformation.restype = B
-    adv.CreateProcessAsUserW.argtypes = [H, wintypes.LPCWSTR, wintypes.LPWSTR, P, P, B, D, P,
-                                         wintypes.LPCWSTR, ctypes.POINTER(STARTUPINFOEXW),
-                                         ctypes.POINTER(PROCESS_INFORMATION)]
-    adv.CreateProcessAsUserW.restype = B
     uenv.CreateAppContainerProfile.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, P, D,
                                                ctypes.POINTER(P)]
     uenv.CreateAppContainerProfile.restype = ctypes.c_long
@@ -294,38 +271,10 @@ def _quote(arg: str) -> str:
     return subprocess.list2cmdline([arg])
 
 
-def _low_integrity_token(k32, adv):
-    TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_ASSIGN_PRIMARY, TOKEN_ADJUST_DEFAULT = 0x2, 0x8, 0x1, 0x80
-    tok = wintypes.HANDLE()
-    if not adv.OpenProcessToken(k32.GetCurrentProcess(),
-                                TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
-                                ctypes.byref(tok)):
-        raise _err("OpenProcessToken")
-    new = wintypes.HANDLE()
-    try:
-        if not adv.CreateRestrictedToken(tok, 0x1, 0, None, 0, None, 0, None, ctypes.byref(new)):   # sem privilégios
-            raise _err("CreateRestrictedToken")
-    finally:
-        k32.CloseHandle(tok)
-    low = ctypes.c_void_p()
-    if not adv.ConvertStringSidToSidW("S-1-16-4096", ctypes.byref(low)):
-        k32.CloseHandle(new)
-        raise _err("ConvertStringSidToSid")
-    try:
-        tml = TOKEN_MANDATORY_LABEL(SID_AND_ATTRIBUTES(low, 0x20))   # SE_GROUP_INTEGRITY
-        size = ctypes.sizeof(tml) + adv.GetLengthSid(low)
-        if not adv.SetTokenInformation(new, 25, ctypes.byref(tml), size):          # TokenIntegrityLevel
-            k32.CloseHandle(new)
-            raise _err("SetTokenInformation")
-    finally:
-        k32.LocalFree(low)
-    return new
-
-
 def spawn(argv: list[str], memory_limit: int, level: str = "appcontainer", max_processes: int = 1) -> Process:
     """
-    Inicia argv (o próprio executável com --sandbox-worker) isolado. `level`: "appcontainer",
-    "low_integrity" (plano B) ou "process". Os canais são passados como handles herdados, e só eles são
+    Inicia argv (o próprio executável com --sandbox-worker) isolado. `level`: "appcontainer" ou "process"
+    (sem AppContainer). Os canais são passados como handles herdados, e só eles são
     herdados. `max_processes` > 1 deixa o processo criar filhos (o OCR abre o Tesseract), todos no mesmo
     AppContainer e no mesmo Job Object; com 1, criar processos é proibido.
     """
@@ -333,19 +282,15 @@ def spawn(argv: list[str], memory_limit: int, level: str = "appcontainer", max_p
 
     k32, adv, uenv, ole = _dlls()
     exe_dir = os.path.dirname(os.path.abspath(argv[0]))
-    if level not in ("appcontainer", "low_integrity", "process"):
+    if level not in ("appcontainer", "process"):
         raise ValueError(level)
     c = None
     if level == "appcontainer":
         c = container()
         temp = c.temp
-    elif level == "process":       # sem isolamento de arquivos: só processo separado, Job Object e mitigações
+    else:                          # sem isolamento de arquivos: só processo separado, Job Object e mitigações
         import tempfile
         temp = tempfile.gettempdir()
-    else:
-        # LocalLow é a pasta do perfil onde processos de baixa integridade podem gravar.
-        temp = os.path.join(os.path.expanduser("~"), "AppData", "LocalLow", "PrumoPDF", "Temp")
-        os.makedirs(temp, exist_ok=True)
 
     sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), None, True)
     handles = []
@@ -396,16 +341,8 @@ def spawn(argv: list[str], memory_limit: int, level: str = "appcontainer", max_p
         cmd = ctypes.create_unicode_buffer(" ".join(_quote(a) for a in full))
         env = _env_block(temp, exe_dir)
         flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
-        if level != "low_integrity":
-            ok = k32.CreateProcessW(argv[0], cmd, None, None, True, flags, env, exe_dir,
-                                    ctypes.byref(si), ctypes.byref(pi))
-        else:
-            tok = _low_integrity_token(k32, adv)
-            try:
-                ok = adv.CreateProcessAsUserW(tok, argv[0], cmd, None, None, True, flags, env, exe_dir,
-                                              ctypes.byref(si), ctypes.byref(pi))
-            finally:
-                k32.CloseHandle(tok)
+        ok = k32.CreateProcessW(argv[0], cmd, None, None, True, flags, env, exe_dir,
+                                ctypes.byref(si), ctypes.byref(pi))
         if not ok:
             raise _err("CreateProcess")
 

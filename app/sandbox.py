@@ -31,7 +31,10 @@ MB = 1024 ** 2
 MAX_DOC = 1536 * MB                   # maior arquivo entregue ao leitor
 MAX_RESPONSE = 1536 * MB              # maior resposta aceita (uma página enorme desenhada)
 START_TIMEOUT = 45.0                  # o .exe instalado abre o leitor em ~1 s; o primeiro, com antivírus, demora mais
-LEVELS_WINDOWS = ("appcontainer", "low_integrity", "process")
+# Se o AppContainer não abrir: processo separado comum, ainda no Job Object e com as mitigações, mas sem o
+# isolamento de arquivos e rede. (O token de baixa integridade, previsto como plano B, não abriu o leitor
+# no Windows do CI e foi retirado.)
+LEVELS_WINDOWS = ("appcontainer", "process")
 
 
 class SandboxError(Exception):

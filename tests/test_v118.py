@@ -378,19 +378,14 @@ def test_memory_limit(tmp_path):
 
 
 @pytest.mark.skipif(not WINDOWS, reason="Windows")
-def test_low_integrity_fallback_cannot_write_user_files(tmp_path):
-    """Plano B: sem AppContainer, o leitor roda com baixa integridade e não grava nos arquivos do usuário."""
-    w = sandbox.Worker("teste-planob")
-    w._levels = ["low_integrity"]
+def test_fallback_without_appcontainer_still_has_the_job_object(tmp_path):
+    """Sem AppContainer, o leitor continua num processo separado, preso no Job Object (não cria processos)."""
+    w = sandbox.Worker("teste-sem-contêiner")
+    w._levels = ["process"]
     try:
-        try:
-            level = w.ensure_started()
-        except sandbox.SandboxError as exc:
-            pytest.fail(f"plano B não abriu: {getattr(exc, 'detail', '')} | {w.start_errors}")
-        assert level == "low_integrity", w.start_errors
+        assert w.ensure_started() == "process", w.start_errors
         head, _ = w.call("probe", {"read": [], "write_dir": str(tmp_path), "host": "127.0.0.1", "port": 9})
-        assert head["integrity"] == 0x1000 and head["appcontainer"] is False, head
-        assert head["write"] != "ok" and head["process"] != "ok", head
+        assert head["appcontainer"] is False and head["process"] != "ok", head
     finally:
         w.stop()
 

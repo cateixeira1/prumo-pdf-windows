@@ -227,6 +227,10 @@ class Stage1Flows(unittest.TestCase):
         import screens
         w = self.win
         w.home()
+        for _ in range(150):      # a análise roda no leitor isolado (1.18): espera terminar antes de medir a rolagem
+            if not w.hub.analyzing:
+                break
+            pump(100)
         st = screens.SettingsScreen(w)
         w.push(st)
         w.resize(1000, 500)

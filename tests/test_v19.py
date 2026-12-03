@@ -340,6 +340,11 @@ class ReaderFlowTests(unittest.TestCase):
         from rubberband import rect_in
         w = self.win
         w.home()
+        for _ in range(150):      # a análise roda no leitor isolado (1.18): espera terminar, senão a grade é refeita
+            if not w.hub.analyzing:
+                break
+            pump(100)
+        pump(100)
         w.push(screens.DocumentGridScreen(w, list_id="all"))
         pump(300)
         scr = w.current()
