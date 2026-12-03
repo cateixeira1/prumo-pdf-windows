@@ -16,9 +16,12 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
-def run_worker(job_file: str) -> int:
+def run_worker(job_file: str, extra: list[str] | None = None) -> int:
     import winsys
     job_file = os.path.abspath(job_file)
+    if extra and extra[-1] == "appcontainer":
+        import sandbox_worker   # OCR isolado: pastas temporárias acessíveis dentro do AppContainer
+        sandbox_worker.fix_private_dirs()
     winsys.use_safe_cwd()      # o tesseract.exe é procurado também na pasta atual
     import isolation
     isolation.LOCAL = True     # o processo de OCR já roda separado da janela e lê o PDF ele mesmo
@@ -493,11 +496,53 @@ def sandbox_check() -> dict:
         required = sys.platform == "win32" and getattr(sys, "frozen", False)
         out["isolated"] = blocked and probe.get("appcontainer") is True
         out["ok"] = bool(out["render"]) and (out["isolated"] or not required)
+        import core
+        if sys.platform == "win32" and core.find_tesseract():
+            out["ocr"] = ocr_check()
+            out["ok"] = out["ok"] and out["ocr"].get("ok", False)
     except Exception as exc:  # noqa: BLE001
         out["ok"] = False
         out["error"] = repr(exc)
     out["status"] = sandbox.status()
     return out
+
+
+def ocr_check() -> dict:
+    """OCR de uma página escaneada de teste dentro do AppContainer, com o Tesseract do pacote."""
+    import io
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    import img2pdf
+    from PIL import Image, ImageDraw, ImageFont
+
+    import ocr_runner
+    work = Path(tempfile.mkdtemp(prefix="prumo-conferencia-ocr-"))
+    try:
+        img = Image.new("L", (1240, 600), 255)
+        draw = ImageDraw.Draw(img)
+        try:
+            font = ImageFont.truetype("arial.ttf", 64)
+        except OSError:
+            font = ImageFont.load_default()
+        draw.text((80, 200), "Conferencia do OCR isolado", fill=0, font=font)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        src = work / "escaneado.pdf"
+        src.write_bytes(img2pdf.convert([buf.getvalue()]))
+        job = {"input": str(src), "output": str(work / "saida.pdf"), "language": "por", "max_precision": False,
+               "jobs": 1, "deskew": False, "allow_signed": False, "save_txt": False}
+        code, events = ocr_runner.run_sandboxed_ocr(job, timeout=300)
+        done = [e for e in events if e.get("type") == "done"]
+        errors = [e.get("message") for e in events if e.get("type") == "error"]
+        return {"code": code, "done": done[-1].get("status") if done else None, "errors": errors,
+                "output": (work / "saida.pdf").exists(),
+                "ok": code == 0 and bool(done) and (work / "saida.pdf").exists()}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": repr(exc)}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def self_test(report_file: str) -> int:
@@ -575,7 +620,7 @@ def main() -> int:
                 pass
             os._exit(70)
     if args[:1] == ["--ocr-worker"] and len(args) >= 2:
-        return run_worker(args[1])
+        return run_worker(args[1], args[2:])
     if args[:1] == ["--self-test"] and len(args) >= 2:
         return self_test(args[1])
     import multiprocessing

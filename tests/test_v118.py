@@ -341,6 +341,28 @@ def test_appcontainer_blocks_files_network_and_processes(tmp_path):
         other.unlink()
 
 
+@pytest.mark.skipif(not WINDOWS, reason="AppContainer só existe no Windows")
+def test_ocr_runs_inside_the_appcontainer(tmp_path):
+    import core
+    import ocr_runner
+    import winsandbox
+    tess = core.find_tesseract()
+    if tess is None:
+        pytest.skip("sem Tesseract neste computador")
+    winsandbox.grant_read(str(Path(tess).parent))      # no CI, o Tesseract dos testes fica fora de Arquivos de Programas
+    src = scanned_pdf(tmp_path / "scan.pdf", pages=1)
+    out = tmp_path / "ocr.pdf"
+    job = {"input": str(src), "output": str(out), "language": "por", "max_precision": False, "jobs": 2,
+           "deskew": True, "allow_signed": False, "save_txt": True}
+    code, events = ocr_runner.run_sandboxed_ocr(job, timeout=280)
+    errors = [e for e in events if e.get("type") == "error"]
+    assert code == 0 and not errors, (code, errors, events[-3:])
+    assert out.exists() and out.with_suffix(".txt").exists()
+    assert core.analyze_pdf(out).pages[0].chars > 0
+    done = [e for e in events if e.get("type") == "done"][-1]
+    assert done["output"] == str(out)                    # o caminho de verdade, não o da pasta do contêiner
+
+
 @pytest.mark.skipif(not WINDOWS, reason="Job Object só existe no Windows")
 def test_memory_limit(tmp_path):
     w = sandbox.Worker("teste-memoria", memory=300 * 1024 * 1024)

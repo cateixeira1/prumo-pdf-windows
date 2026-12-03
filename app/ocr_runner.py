@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,114 @@ def clean_stale_temp():
                 pass
 
 
+OCR_MAX_PROCESSES = 64        # o processo do OCR, os Tesseract em paralelo e folga
+
+
+class SandboxedOcr:
+    """
+    OCR no AppContainer (Windows, 1.18.0): o processo do OCR e os Tesseract que ele abre ficam presos no
+    mesmo AppContainer e no mesmo Job Object do leitor isolado, sem acesso aos arquivos do usuário nem à rede.
+    O PDF é copiado para a pasta do próprio contêiner; o resultado volta para o caminho pedido no fim.
+    Sem Qt, para a autoconferência do .exe também usar.
+    """
+
+    def __init__(self, job: dict):
+        import secrets
+
+        import sandbox
+        import winsandbox
+        self.real_output = Path(job["output"])
+        self.save_txt = bool(job.get("save_txt"))
+        base = Path(winsandbox.container().temp)
+        # os.mkdir sem 0o700: a pasta herda o acesso da pasta do contêiner (usuário + contêiner).
+        self.dir = base / f"prumo_job_{secrets.token_hex(6)}"
+        os.makedirs(self.dir)
+        src = Path(job["input"])
+        self.staged_in = self.dir / ("entrada" + (src.suffix or ".pdf"))
+        shutil.copyfile(src, self.staged_in)
+        self.staged_out = self.dir / "saida.pdf"
+        self.status = self.dir / "status.jsonl"
+        self.status.touch()
+        staged = dict(job, input=str(self.staged_in), output=str(self.staged_out), status_file=str(self.status))
+        job_file = self.dir / "job.json"
+        job_file.write_text(json.dumps(staged, ensure_ascii=False), encoding="utf-8")
+        self._pos = 0
+        self._buffer = ""
+        self.proc = winsandbox.spawn(sandbox.worker_argv("--ocr-worker") + [str(job_file)],
+                                     sandbox.memory_limit(), "appcontainer", max_processes=OCR_MAX_PROCESSES)
+        self.level = "appcontainer"
+
+    def events(self) -> list[dict]:
+        try:
+            with open(self.status, "r", encoding="utf-8") as f:
+                f.seek(self._pos)
+                chunk = f.read()
+                self._pos = f.tell()
+        except OSError:
+            return []
+        self._buffer += chunk
+        *lines, self._buffer = self._buffer.split("\n")
+        out = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            # Os caminhos da pasta do contêiner viram os caminhos de verdade.
+            if ev.get("output"):
+                ev["output"] = str(self.real_output)
+            if ev.get("txt"):
+                ev["txt"] = str(self.real_output.with_suffix(".txt"))
+            out.append(ev)
+        return out
+
+    def running(self) -> bool:
+        return self.proc.alive()
+
+    def finish(self) -> int:
+        """Depois que o processo terminou: traz o resultado e apaga a pasta. Devolve o código de saída."""
+        import sandbox
+        code = self.proc.wait(5)
+        code = 1 if code is None else code
+        try:
+            if code == 0 and self.staged_out.exists():
+                self.real_output.parent.mkdir(parents=True, exist_ok=True)
+                sandbox._write_atomic(self.real_output, self.staged_out.read_bytes())
+            txt = self.staged_out.with_suffix(".txt")
+            if code == 0 and self.save_txt and txt.exists():
+                sandbox._write_atomic(self.real_output.with_suffix(".txt"), txt.read_bytes())
+        finally:
+            self.cleanup()
+        return code
+
+    def cancel(self) -> None:
+        self.proc.kill()
+
+    def cleanup(self) -> None:
+        self.proc.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def run_sandboxed_ocr(job: dict, timeout: float = 600.0) -> tuple[int, list[dict]]:
+    """OCR isolado sem Qt (autoconferência): roda até o fim e devolve (código, eventos)."""
+    r = SandboxedOcr(job)
+    events = []
+    end = time.monotonic() + timeout
+    while r.running() and time.monotonic() < end:
+        time.sleep(0.2)
+        events += r.events()
+    if r.running():
+        r.cancel()
+    events += r.events()
+    code = r.finish()
+    return code, events
+
+
 class OcrRunner(QObject):
     """Executa um arquivo no processo separado e repassa os eventos."""
 
@@ -60,6 +169,18 @@ class OcrRunner(QObject):
 
     def __init__(self, job: dict, parent=None):
         super().__init__(parent)
+        self.sandboxed = None
+        self.level = "process"
+        self.timer = QTimer(self)
+        self.timer.setInterval(200)
+        if sys.platform == "win32":
+            try:   # o OCR no AppContainer; se o Windows não deixar, segue como antes (processo separado)
+                self.sandboxed = SandboxedOcr(job)
+                self.level = "appcontainer"
+                self.timer.timeout.connect(self._poll_sandboxed)
+                return
+            except Exception as exc:  # noqa: BLE001
+                self.sandbox_error = repr(exc)
         self.dir = Path(tempfile.mkdtemp(prefix="prumo_job_"))
         self.status = self.dir / "status.jsonl"
         self.status.touch()
@@ -75,18 +196,31 @@ class OcrRunner(QObject):
         prog, args = worker_command()
         self.proc.setProgram(prog)
         self.proc.setArguments(args + [str(job_file)])
-        self.timer = QTimer(self)
-        self.timer.setInterval(200)
         self.timer.timeout.connect(self._poll)
 
     def start(self):
-        self.proc.start()
+        if self.sandboxed is None:
+            self.proc.start()
         self.timer.start()
 
     def cancel(self):
         self.timer.stop()
+        if self.sandboxed is not None:
+            self.sandboxed.cancel()
+            self.finished.emit(self.sandboxed.finish() or 1)
+            return
         if self.proc.state() != QProcess.NotRunning:
             kill_tree(self.proc)
+
+    def _poll_sandboxed(self):
+        r = self.sandboxed
+        for ev in r.events():
+            self.event.emit(ev)
+        if not r.running():
+            self.timer.stop()
+            for ev in r.events():
+                self.event.emit(ev)
+            self.finished.emit(r.finish())
 
     def _poll(self):
         try:

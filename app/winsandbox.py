@@ -322,10 +322,12 @@ def _low_integrity_token(k32, adv):
     return new
 
 
-def spawn(argv: list[str], memory_limit: int, level: str = "appcontainer") -> Process:
+def spawn(argv: list[str], memory_limit: int, level: str = "appcontainer", max_processes: int = 1) -> Process:
     """
-    Inicia argv (o próprio executável com --sandbox-worker) isolado. `level`: "appcontainer" ou
-    "low_integrity" (plano B). Os canais são passados como handles herdados, e só eles são herdados.
+    Inicia argv (o próprio executável com --sandbox-worker) isolado. `level`: "appcontainer",
+    "low_integrity" (plano B) ou "process". Os canais são passados como handles herdados, e só eles são
+    herdados. `max_processes` > 1 deixa o processo criar filhos (o OCR abre o Tesseract), todos no mesmo
+    AppContainer e no mesmo Job Object; com 1, criar processos é proibido.
     """
     import msvcrt
 
@@ -374,8 +376,9 @@ def spawn(argv: list[str], memory_limit: int, level: str = "appcontainer") -> Pr
         mitig = ctypes.c_uint64(MITIGATIONS)
         child_policy = wintypes.DWORD(PROCESS_CREATION_CHILD_PROCESS_RESTRICTED)
         ups = [(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, ctypes.sizeof(inherit)),
-               (PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, mitig, ctypes.sizeof(mitig)),
-               (PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, child_policy, ctypes.sizeof(child_policy))]
+               (PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, mitig, ctypes.sizeof(mitig))]
+        if max_processes <= 1:
+            ups.append((PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, child_policy, ctypes.sizeof(child_policy)))
         if c is not None:
             ups.append((PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, caps, ctypes.sizeof(caps)))
         for key, val, n in ups:
@@ -414,7 +417,7 @@ def spawn(argv: list[str], memory_limit: int, level: str = "appcontainer") -> Pr
         info.BasicLimitInformation.LimitFlags = (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
                                                  | JOB_OBJECT_LIMIT_PROCESS_MEMORY
                                                  | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
-        info.BasicLimitInformation.ActiveProcessLimit = 1
+        info.BasicLimitInformation.ActiveProcessLimit = max(1, int(max_processes))
         info.ProcessMemoryLimit = int(memory_limit)
         ui = wintypes.DWORD(UI_LIMITS)
         if not (k32.SetInformationJobObject(job, JobObjectExtendedLimitInformation, ctypes.byref(info),

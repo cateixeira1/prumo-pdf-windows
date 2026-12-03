@@ -63,15 +63,21 @@ UNAVAILABLE_MESSAGE = "Não foi possível iniciar o leitor isolado."
 BAD_ANSWER = "resposta inválida do leitor isolado"
 
 
-def worker_argv() -> list[str]:
+def worker_argv(flag: str = "--sandbox-worker") -> list[str]:
     if getattr(sys, "frozen", False):
-        return [sys.executable, "--sandbox-worker"]
+        return [sys.executable, flag]
     # Desenvolvimento: o Python de verdade, não o python.exe do ambiente virtual (no Windows ele abre o
     # Python de verdade como um segundo processo, e o leitor isolado não pode criar processos).
     exe = getattr(sys, "_base_executable", None) or sys.executable
+    if sys.platform == "win32":
+        # pythonw.exe (sem console): um programa de console precisa do conhost.exe, um segundo processo que o
+        # Job Object do leitor (um processo só) não deixa abrir. O PrumoPDF.exe montado já é sem console.
+        w = Path(exe).with_name("pythonw.exe")
+        if w.is_file():
+            exe = str(w)
     paths = [str(Path(__file__).resolve().parent)] + [p for p in sys.path if p and os.path.isdir(p)]
     code = f"import sys; sys.path[:0] = {paths!r}; import main; sys.exit(main.main())"
-    return [exe, "-I", "-c", code, "--sandbox-worker"]
+    return [exe, "-I", "-c", code, flag]
 
 
 def read_dirs() -> list[str]:
