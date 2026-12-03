@@ -462,7 +462,7 @@ pump(1500)
 out["clipboard_after"] = cb.text()
 w.set_lock_password(None)
 w.hub.shutdown()
-print("RESULT " + json.dumps(out))
+print("RESULT " + json.dumps(out), flush=True)   # os._exit não esvazia o buffer da saída
 os._exit(0)
 """
 
