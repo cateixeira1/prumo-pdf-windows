@@ -85,7 +85,10 @@ def read_dirs() -> list[str]:
     if getattr(sys, "frozen", False):
         return [str(Path(sys.executable).resolve().parent)]
     import site
+    root = Path(__file__).resolve().parent.parent
     dirs = {str(Path(__file__).resolve().parent), sys.base_prefix, sys.prefix}
+    # recursos que no pacote ficam ao lado do programa: modelos de idioma, modelo da correção de fotos
+    dirs.update(str(root / d) for d in ("tessdata", "tessdata_best", "tessdata_common", "models", "assets"))
     try:
         dirs.update(site.getsitepackages())
     except Exception:  # noqa: BLE001

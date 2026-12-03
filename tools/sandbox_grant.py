@@ -14,7 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import sandbox  # noqa: E402
 import winsandbox  # noqa: E402
 
-for d in sandbox.read_dirs():
+import core  # noqa: E402
+
+dirs = sandbox.read_dirs()
+tess = core.find_tesseract()        # nos testes, o Tesseract do build (fora de Arquivos de Programas)
+if tess is not None:
+    dirs.append(str(Path(tess).parent))
+for d in dirs:
     winsandbox.grant_read(d)
     print("liberada para leitura:", d)
 print("AppContainer:", winsandbox.container().sid_string)

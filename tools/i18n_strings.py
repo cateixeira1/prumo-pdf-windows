@@ -38,7 +38,7 @@ SKIP_FILES = {"demo.py", "page_ocr.py", "page_merge.py", "page_extract.py", "ui_
               # formulários: só sintaxe de PDF (operadores, fontes); as mensagens já estão em outros arquivos
               "forms.py"}
 SKIP_FUNCS = {("main.py", "run_classic"), ("main.py", "self_test"), ("main.py", "run_gui"),
-              ("main.py", "_server_name"), ("main.py", "sandbox_check"), ("ocr_worker.py", "_write_txt")}
+              ("main.py", "_server_name"), ("main.py", "sandbox_check"), ("main.py", "ocr_check"), ("ocr_worker.py", "_write_txt")}
 TR_FUNCS = {"tr", "trf", "trn", "tr_in", "trf_in"}
 # Chamadas cujo texto não é da interface
 NON_UI_CALLS = {"setObjectName", "setStyleSheet", "value", "setValue", "setting", "set_setting", "QSettings",

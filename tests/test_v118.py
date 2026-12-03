@@ -383,7 +383,11 @@ def test_low_integrity_fallback_cannot_write_user_files(tmp_path):
     w = sandbox.Worker("teste-planob")
     w._levels = ["low_integrity"]
     try:
-        assert w.ensure_started() == "low_integrity", w.start_errors
+        try:
+            level = w.ensure_started()
+        except sandbox.SandboxError as exc:
+            pytest.fail(f"plano B não abriu: {getattr(exc, 'detail', '')} | {w.start_errors}")
+        assert level == "low_integrity", w.start_errors
         head, _ = w.call("probe", {"read": [], "write_dir": str(tmp_path), "host": "127.0.0.1", "port": 9})
         assert head["integrity"] == 0x1000 and head["appcontainer"] is False, head
         assert head["write"] != "ok" and head["process"] != "ok", head
