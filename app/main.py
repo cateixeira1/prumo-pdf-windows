@@ -561,8 +561,19 @@ def main() -> int:
     hardening.harden_process()     # antes do Qt: variáveis de teste, plug-ins do Qt, busca de DLLs
     args = sys.argv[1:]
     if args[:1] == ["--sandbox-worker"]:
-        import sandbox_worker  # leitor isolado: sem Qt, só lê PDFs e imagens a pedido do Prumo
-        return sandbox_worker.main(args[1:])
+        try:
+            import sandbox_worker  # leitor isolado: sem Qt, só lê PDFs e imagens a pedido do Prumo
+            return sandbox_worker.main(args[1:])
+        except BaseException:  # noqa: BLE001
+            # Sem janela de erro (ela deixaria o processo parado): o motivo vai para o canal de erros e o
+            # processo termina; o Prumo vê a queda e registra o motivo.
+            import traceback
+            try:
+                import sandbox_worker
+                sandbox_worker.write_stderr(traceback.format_exc())
+            except BaseException:  # noqa: BLE001
+                pass
+            os._exit(70)
     if args[:1] == ["--ocr-worker"] and len(args) >= 2:
         return run_worker(args[1])
     if args[:1] == ["--self-test"] and len(args) >= 2:

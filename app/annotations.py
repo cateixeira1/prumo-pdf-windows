@@ -16,6 +16,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from isolation import isolated
 # chave: (rótulo, cor RGB de 0 a 1)
 COLORS: dict[str, tuple[str, tuple[float, float, float]]] = {
     "yellow": ("Amarelo", (1.0, 0.89, 0.25)),
@@ -150,6 +151,7 @@ def marks(pdf) -> dict[int, list[Mark]]:
     return out
 
 
+@isolated(inputs=("path",), worker="view")
 def read_marks(path, password: str | None = None) -> dict[int, list[Mark]]:
     import pikepdf
 
@@ -209,15 +211,18 @@ def _edit(path, fn):
             pass
 
 
+@isolated(inouts=("path",), worker="view")
 def add_to_file(path: str | Path, items) -> list[tuple[int, str]]:
     """`items`: lista de (página, retângulos, cor, texto). Devolve [(página, nome)] dos destaques criados."""
     return _edit(path, lambda pdf: [(p, add_highlight(pdf, p, rects, color, text)) for p, rects, color, text in items])
 
 
+@isolated(inouts=("path",), worker="view")
 def remove_from_file(path: str | Path, refs) -> int:
     """`refs`: lista de (página, nome). Devolve quantos foram apagados."""
     return _edit(path, lambda pdf: sum(1 for p, ref in refs if remove_highlight(pdf, p, ref)))
 
 
+@isolated(inouts=("path",), worker="view")
 def recolor_in_file(path: str | Path, page_index: int, ref: str, color: str) -> bool:
     return _edit(path, lambda pdf: recolor_highlight(pdf, page_index, ref, color))

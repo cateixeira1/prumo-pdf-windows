@@ -18,20 +18,9 @@ THUMB_W = 130
 
 
 def render_page(path: str, index: int, width: int) -> QImage | None:
-    import pypdfium2 as pdfium
-
-    with core.PDFIUM_LOCK:
-        pdf = core.open_for_render(path)
-        try:
-            page = pdf[index]
-            w, _h = page.get_size()
-            bmp = page.render(scale=width / max(w, 1), may_draw_forms=True)
-            img = bmp.to_pil().convert("RGB")
-            page.close()
-        finally:
-            pdf.close()
-    data = img.tobytes("raw", "RGB")
-    return QImage(data, img.width, img.height, 3 * img.width, QImage.Format_RGB888).copy()
+    """Página desenhada no leitor isolado (modo clássico)."""
+    from services import render_page as render
+    return render(path, index, width)
 
 
 class ThumbThread(QThread):
@@ -42,29 +31,14 @@ class ThumbThread(QThread):
         self.path, self.count = path, count
 
     def run(self):
-        import pypdfium2 as pdfium
-
-        try:
-            with core.PDFIUM_LOCK:
-                pdf = core.open_for_render(self.path)
-        except Exception:
-            return
-        try:
-            for i in range(self.count):
-                if self.isInterruptionRequested():
-                    return
-                with core.PDFIUM_LOCK:
-                    page = pdf[i]
-                    w, _h = page.get_size()
-                    bmp = page.render(scale=(THUMB_W * 2) / max(w, 1))
-                    img = bmp.to_pil().convert("RGB")
-                    page.close()
-                data = img.tobytes("raw", "RGB")
-                qimg = QImage(data, img.width, img.height, 3 * img.width, QImage.Format_RGB888).copy()
-                self.rendered.emit(self.path, i, qimg)
-        finally:
-            with core.PDFIUM_LOCK:
-                pdf.close()
+        from services import render_page as render
+        for i in range(self.count):
+            if self.isInterruptionRequested():
+                return
+            img = render(self.path, i, THUMB_W * 2, worker="thumbs")
+            if img is None:
+                return
+            self.rendered.emit(self.path, i, img)
 
 
 class ExtractThread(QThread):

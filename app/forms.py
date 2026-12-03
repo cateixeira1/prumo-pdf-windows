@@ -31,6 +31,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from isolation import isolated
 PREFIX_TEXT = "prumo-tx-"
 PREFIX_MARK = "prumo-mk-"
 AUTHOR = "Prumo PDF"
@@ -591,6 +592,7 @@ def read(pdf) -> FormData:
     return FormData(fields, _boxes(pdf, geos), geos, xfa, xfa_only)
 
 
+@isolated(inputs=("path",), worker="view")
 def load(path, password: str | None = None) -> FormData:
     import pikepdf
     try:
@@ -925,6 +927,7 @@ def apply(pdf, values: dict, boxes: list[Box]) -> None:
         page.obj["/Annots"].append(ref)
 
 
+@isolated(inouts=("path",))
 def save(path, values: dict, boxes: list[Box]) -> None:
     """Grava no próprio arquivo (para Library.modify, que guarda a versão anterior para o Desfazer)."""
     import pdfops
@@ -941,6 +944,7 @@ def save(path, values: dict, boxes: list[Box]) -> None:
 
 # --- Cópia para desenhar a tela de preenchimento -------------------------------------
 
+@isolated(inputs=("src",), outputs=("dest",))
 def make_base(src, dest) -> None:
     """Cópia sem as aparências dos campos que se preenchem e sem as caixas do Prumo: a tela desenha essas
     partes por cima, editáveis, sem o valor antigo aparecer por baixo."""
@@ -992,6 +996,7 @@ def _flatten_matrix(ap, rect):
     return sx, sy, l - x0 * sx, b - y0 * sy
 
 
+@isolated(inputs=("src",), outputs=("dest",))
 def flatten(src, dest) -> int:
     """Cópia com campos e caixas do Prumo gravados no desenho das páginas. Devolve quantos foram achatados."""
     import pikepdf

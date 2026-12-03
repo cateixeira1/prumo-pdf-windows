@@ -40,25 +40,13 @@ def _small_button(text, cb):
 
 
 def render_full_page(path, index: int, width_px: int) -> QImage | None:
-    """A página inteira (MediaBox), sem o corte atual, com o giro que ela já tem."""
-    import core
-    import pypdfium2 as pdfium
-    from pathlib import Path
-
-    data = Path(path).read_bytes()
-    with core.PDFIUM_LOCK:
-        pdf = core.open_for_render(data)
-        try:
-            page = pdf[index]
-            try:
-                page.set_cropbox(*page.get_mediabox())
-                w = page.get_width() or 1
-                pil = page.render(scale=max(0.05, width_px / w), rev_byteorder=True).to_pil().convert("RGB")
-            finally:
-                page.close()
-        finally:
-            pdf.close()
-    return QImage(pil.tobytes(), pil.width, pil.height, pil.width * 3, QImage.Format_RGB888).copy()
+    """A página inteira (MediaBox), sem o corte atual, com o giro que ela já tem (desenhada no leitor isolado)."""
+    import sandbox
+    r = sandbox.render(path, index, width_px, full=True)
+    if r is None:
+        return None
+    w, h, stride, data = r
+    return QImage(data, w, h, stride, QImage.Format_RGB32).copy()
 
 
 def rotate_margins(m, delta: int):

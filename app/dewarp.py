@@ -14,6 +14,8 @@ import sys
 import threading
 from pathlib import Path
 
+from isolation import isolated
+
 INPUT_W, INPUT_H = 488, 712
 CURVED = 0.006   # acima disso a página é tratada como curva (ajustado com páginas de teste)
 _session = None
@@ -132,6 +134,18 @@ def unwarp_if_needed(image, threshold: float = CURVED):
 # --- PDFs (escaneados ou fotos) -------------------------------------------------------
 
 def render_page(src: Path, index: int, dpi: int = 200):
+    """A página como imagem (PIL, RGB) e o tamanho dela em pontos. Na janela, desenhada no leitor isolado."""
+    import isolation
+    if isolation.remote():
+        from PIL import Image
+
+        import sandbox
+        w_pt, h_pt = sandbox.page_sizes(src)[index]
+        r = sandbox.render(src, index, max(1, round(w_pt * dpi / 72)), name="view")
+        if r is None:
+            raise IndexError(index)
+        w, h, stride, data = r
+        return Image.frombuffer("RGBX", (w, h), bytes(data), "raw", "BGRX", stride, 1).convert("RGB"), (w_pt, h_pt)
     import pypdfium2 as pdfium
 
     import core
@@ -147,6 +161,7 @@ def render_page(src: Path, index: int, dpi: int = 200):
             pdf.close()
 
 
+@isolated(inputs=("src",), outputs=("dest",), progress="progress", timeout=3600.0)
 def dewarp_pdf(src: Path, dest: Path, pages: list[int] | None = None, progress=None, dpi: int = 200) -> int:
     """
     Cria um PDF novo em que as páginas escolhidas (começando em 1; None = todas) são corrigidas.

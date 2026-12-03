@@ -151,19 +151,34 @@ def op_drop(st, h, a, blobs):
 
 
 def op_render(st, h, a, blobs):
-    """Página desenhada. Devolve o bitmap do PDFium sem copiar: ele só é fechado depois do envio (Later)."""
-    pdf = st.pdf(h.get("doc"), a.get("password"))
+    """
+    Página desenhada. Devolve o bitmap do PDFium sem copiar: ele só é fechado depois do envio (Later).
+    Com "full", a página inteira (MediaBox): o recorte muda num documento aberto só para isso.
+    """
+    import core
+    full = bool(a.get("full"))
+    pdf = core.open_for_render(st.data(h.get("doc")), a.get("password")) if full else \
+        st.pdf(h.get("doc"), a.get("password"))
     index = int(a["page"])
     if not 0 <= index < len(pdf):
+        if full:
+            pdf.close()
         return {"missing": True}, []
     pg = pdf[index]
     try:
+        if full:
+            pg.set_cropbox(*pg.get_mediabox())
         w = pg.get_width() or 1
         bmp = pg.render(scale=max(0.05, int(a["px"]) / w), prefer_bgrx=True)
     finally:
         pg.close()
     head = {"width": bmp.width, "height": bmp.height, "stride": bmp.stride}
-    return head, Later([memoryview(bmp.buffer).cast("B")], bmp.close)
+
+    def done():
+        bmp.close()
+        if full:
+            pdf.close()
+    return head, Later([memoryview(bmp.buffer).cast("B")], done)
 
 
 class Later(list):
@@ -259,6 +274,96 @@ def op_text_range(st, h, a, blobs):
     return {"text": (tp.get_text_range(start, end - start) or "") if end > start else ""}, []
 
 
+def _safe_name(name, default: str = "arquivo.pdf") -> str:
+    import re
+    base = os.path.basename(str(name or "")).strip().strip(".")
+    base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base)[:120]
+    return base or default
+
+
+def op_call(st, h, a, blobs):
+    """Roda uma função marcada com @isolation.isolated, com os arquivos na pasta temporária do leitor."""
+    import hashlib
+    import importlib
+
+    import typed_json
+    name = str(a.get("fn") or "")
+    module = name.rsplit(".", 1)[0]
+    if module not in isolation.MODULES:
+        raise PermissionError("função não permitida")
+    importlib.import_module(module)
+    spec = isolation.REGISTRY.get(name)
+    if spec is None:
+        raise PermissionError("função não permitida")
+    params = spec.signature().parameters
+    hints = spec.hints()
+    work = tempfile.mkdtemp(dir=st.tmp)
+    try:
+        kwargs, paths, before = {}, {}, {}
+
+        def materialize(ref):
+            if not isinstance(ref, dict) or not isinstance(ref.get("$in"), int) or not 0 <= ref["$in"] < len(blobs):
+                raise ValueError("arquivo inválido")
+            folder = os.path.join(work, f"in{ref['$in']}")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, _safe_name(ref.get("name")))
+            with open(path, "wb") as f:
+                f.write(blobs[ref["$in"]])
+            return path
+        for pname, v in (a.get("args") or {}).items():
+            if pname not in params or pname in spec.drop:
+                raise ValueError(f"parâmetro inesperado: {pname}")
+            if pname in spec.inputs or pname in spec.inouts:
+                kwargs[pname] = [materialize(r) for r in v] if isinstance(v, list) else materialize(v)
+                if pname in spec.inouts:
+                    paths[pname] = kwargs[pname]
+                    with open(kwargs[pname], "rb") as f:
+                        before[pname] = hashlib.sha256(f.read()).digest()
+            elif pname in spec.outputs:
+                if not isinstance(v, dict):
+                    raise ValueError("saída inválida")
+                if isinstance(v.get("names"), list):
+                    outs = []
+                    for i, n in enumerate(v["names"][:1000]):
+                        folder = os.path.join(work, f"out-{pname}-{i}")
+                        os.makedirs(folder, exist_ok=True)
+                        paths[f"{pname}:{i}"] = os.path.join(folder, _safe_name(n))
+                        outs.append(paths[f"{pname}:{i}"])
+                    kwargs[pname] = outs
+                else:
+                    folder = os.path.join(work, f"out-{pname}")
+                    os.makedirs(folder, exist_ok=True)
+                    kwargs[pname] = paths[pname] = os.path.join(folder, _safe_name(v.get("name")))
+            else:
+                kwargs[pname] = typed_json.load(v, hints.get(pname, object))
+        from pathlib import Path
+        for pname in list(kwargs):            # as funções recebem Path, como na janela
+            if pname in spec.inputs or pname in spec.inouts or pname in spec.outputs:
+                v = kwargs[pname]
+                kwargs[pname] = [Path(x) for x in v] if isinstance(v, list) else Path(v)
+        for d in spec.drop:
+            if d in params:
+                kwargs[d] = None
+        if spec.progress and spec.progress in params:
+            def progress(k, total, label=None):
+                st.emit({"progress": [int(k), int(total), None if label is None else str(label)[:300]]})
+            kwargs[spec.progress] = progress
+        result = spec.fn(**kwargs)
+        out, files = [], {}
+        for pname, path in paths.items():
+            if not os.path.exists(path):
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+            if pname in before and hashlib.sha256(data).digest() == before[pname]:
+                continue                       # não mudou: o Prumo não regrava o arquivo
+            files[pname] = len(out)
+            out.append(data)
+        return {"result": typed_json.dump(result), "files": files}, out
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _attempt(fn) -> str:
     try:
         fn()
@@ -346,8 +451,32 @@ OPS = {
     "ping": op_ping, "load": op_load, "drop": op_drop, "render": op_render, "page_sizes": op_page_sizes,
     "page_count": op_page_count, "texts": op_texts, "analyze": op_analyze, "library_analyze": op_library_analyze,
     "search": op_search, "text_page": op_text_page, "text_rects": op_text_rects, "text_range": op_text_range,
-    "probe": op_probe, "crash": op_crash, "alloc": op_alloc,
+    "probe": op_probe, "crash": op_crash, "alloc": op_alloc, "call": op_call,
 }
+
+
+def write_stderr(text: str) -> None:
+    """Escreve no canal de erros mesmo na versão montada sem console (onde sys.stderr é None)."""
+    data = text.encode("utf-8", "replace")
+    if sys.platform == "win32":
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetStdHandle.restype = ctypes.c_void_p
+        h = k32.GetStdHandle(-12)
+        if h and h != ctypes.c_void_p(-1).value:
+            n = ctypes.c_ulong()
+            k32.WriteFile(ctypes.c_void_p(h), data, len(data), ctypes.byref(n), None)
+        return
+    os.write(2, data)
+
+
+class _StderrWriter:
+    def write(self, text):
+        write_stderr(text)
+        return len(text)
+
+    def flush(self):
+        pass
 
 
 def _open_channels(args):
@@ -374,11 +503,14 @@ def limit_images() -> None:
 def main(args: list[str]) -> int:
     if len(args) < 3:
         return 2
+    if sys.stderr is None:
+        sys.stderr = _StderrWriter()
     fin, fout = _open_channels(args)
     sys.stdout = sys.stderr            # nada pode escrever no canal de respostas por engano
     isolation.LOCAL = True
     limit_images()
     st = State(args[2])
+    st.emit = lambda head: proto.send(fout, head)
     try:
         while True:
             try:

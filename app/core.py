@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from isolation import isolated
 APP_NAME = "Prumo PDF"
 APP_VERSION = "1.18.0"
 
@@ -464,14 +465,18 @@ def merge_pdfs(inputs: list[str | Path], output: str | Path, bookmarks: bool = T
     """
     Junta os PDFs na ordem dada. Com bookmarks=True cria um marcador por arquivo
     (os marcadores originais de cada arquivo ficam dentro dele).
-    Devolve o número de páginas do resultado.
+    Devolve o número de páginas do resultado. A leitura e a junção acontecem no leitor isolado.
     """
-    from pypdf import PdfWriter
-
     if not inputs:
         raise ValueError("Nenhum arquivo para combinar.")
     if Path(output).exists() and any(same_file(p, output) for p in inputs):
         raise ValueError("O arquivo de saída não pode ser um dos arquivos de entrada.")
+    return _merge_pdfs(list(inputs), output, bookmarks)
+
+
+@isolated(inputs=("inputs",), outputs=("output",))
+def _merge_pdfs(inputs: list[str | Path], output: str | Path, bookmarks: bool = True) -> int:
+    from pypdf import PdfWriter
 
     writer = PdfWriter()
     for p in inputs:
@@ -485,6 +490,7 @@ def merge_pdfs(inputs: list[str | Path], output: str | Path, bookmarks: bool = T
     return total
 
 
+@isolated(inputs=("input_path",), outputs=("output",))
 def extract_pages(input_path: str | Path, output: str | Path, pages: list[int]) -> int:
     """Cria um PDF só com as páginas indicadas (números começando em 1), na ordem dada."""
     import pikepdf

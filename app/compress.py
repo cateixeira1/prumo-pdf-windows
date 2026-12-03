@@ -26,6 +26,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from isolation import isolated
 
 @dataclass(frozen=True)
 class Level:
@@ -334,6 +335,7 @@ def _shrink_image(pdf, obj, display, level: Level, diag_pts: float) -> bool:
 
 # --- o arquivo ---------------------------------------------------------------------------
 
+@isolated(inputs=("src",), outputs=("dest",), progress="progress", timeout=1800.0)
 def compress(src: str | Path, dest: str | Path, level: str = "medium", progress=None) -> Result:
     """Grava em `dest` uma versão menor de `src`. `progress(i, total)` é chamado a cada imagem."""
     import pikepdf

@@ -275,13 +275,16 @@ class Process:
 
 
 def _env_block(temp: str, exe_dir: str) -> ctypes.Array:
+    """
+    Ambiente do leitor: o do usuário (o Windows precisa de LOCALAPPDATA, USERPROFILE etc. para montar o
+    ambiente do AppContainer; sem eles, CreateProcess falha com o erro 203), sem as variáveis que mudam o
+    comportamento do Python, do Qt ou do Prumo, com a pasta temporária do próprio leitor e um PATH mínimo.
+    """
     sysroot = os.environ.get("SystemRoot", r"C:\Windows")
-    env = {
-        "SystemRoot": sysroot, "windir": sysroot, "SystemDrive": os.environ.get("SystemDrive", "C:"),
-        "TEMP": temp, "TMP": temp,
-        "PATH": os.pathsep.join([exe_dir, os.path.join(sysroot, "System32")]),
-        "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1",
-    }
+    env = {k: v for k, v in os.environ.items()
+           if k and "=" not in k and not k.upper().startswith(("PYTHON", "QT_", "QML", "PRUMO_", "_MEI", "_PYI"))}
+    env.update({"TEMP": temp, "TMP": temp, "PATH": os.pathsep.join([exe_dir, os.path.join(sysroot, "System32")]),
+                "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"})
     text = "".join(f"{k}={v}\0" for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())) + "\0"
     return ctypes.create_unicode_buffer(text, len(text))
 

@@ -17,6 +17,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+from isolation import isolated
+
 SUFFIX = " - resumo"           # em português; o nome novo usa o idioma do app ("Nome - summary" em inglês)
 NAME_TEMPLATE = "{} - resumo"
 STORE_DIR = ("." + "prumo", "resumos")
@@ -139,23 +141,30 @@ def build_pdf(dest, source_name: str, excerpts: list[dict], header: bool = True)
 
 def _write(dest: Path, base_file: Path | None, base_pages: int, source_name: str, excerpts: list[dict]) -> None:
     """Monta o resumo: as primeiras `base_pages` páginas de `base_file` e, depois, os trechos."""
-    import pikepdf
-
     tmp = dest.with_name(dest.name + ".resumo.pdf")
     try:
         build_pdf(tmp, source_name, excerpts, header=base_pages == 0)
         if base_pages and base_file is not None:
-            with pikepdf.open(str(base_file)) as base, pikepdf.open(str(tmp)) as new:
-                while len(base.pages) > base_pages:
-                    del base.pages[-1]
-                base.pages.extend(new.pages)
-                out = dest.with_name(dest.name + ".part")
-                base.save(str(out), object_stream_mode=pikepdf.ObjectStreamMode.generate)
-            out.replace(dest)
+            _append_after(base_file, base_pages, tmp, dest)
         else:
             tmp.replace(dest)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+@isolated(inputs=("base_file", "extra"), outputs=("dest",))
+def _append_after(base_file: Path, base_pages: int, extra: Path, dest: Path) -> None:
+    """As primeiras `base_pages` páginas de `base_file` seguidas das páginas de `extra` (no leitor isolado)."""
+    import pikepdf
+
+    dest = Path(dest)
+    with pikepdf.open(str(base_file)) as base, pikepdf.open(str(extra)) as new:
+        while len(base.pages) > base_pages:
+            del base.pages[-1]
+        base.pages.extend(new.pages)
+        out = dest.with_name(dest.name + ".part")
+        base.save(str(out), object_stream_mode=pikepdf.ObjectStreamMode.generate)
+    out.replace(dest)
 
 
 def add_excerpts(lib, item, new: list) -> object:

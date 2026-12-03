@@ -86,3 +86,5 @@ resposta inválida do leitor isolado
 import sys; sys.path[:0] = {}; import main; sys.exit(main.main())
 sandbox-{}-prestart
 sandbox-{}-stderr
+arquivo de entrada e saída tem de ser um só
+src="data:image/{};base64,{}"

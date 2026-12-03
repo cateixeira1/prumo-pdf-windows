@@ -23,6 +23,7 @@ from pathlib import Path
 
 from pdfops import UserError
 
+from isolation import isolated
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
 TEXT_EXT = {".txt", ".csv", ".md", ".log"}
 HTML_EXT = {".html", ".htm"}
@@ -169,6 +170,7 @@ def _dewarped_bytes(path: Path) -> bytes:
     return buf.getvalue()
 
 
+@isolated(inputs=("paths",), outputs=("dest",), timeout=1800.0)
 def images_to_pdf(paths: list[Path], dest: Path, dewarp_photos: bool = False) -> int:
     """Junta as imagens num PDF, uma por página A4 (retrato ou paisagem, conforme a imagem)."""
     import img2pdf
@@ -262,6 +264,7 @@ def _read_text(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+@isolated(inputs=("path",), outputs=("dest",))
 def text_to_pdf(path: Path, dest: Path) -> None:
     mono = path.suffix.lower() in (".csv", ".log")
     pdf, family = _new_pdf(path.stem, monospaced=mono)
@@ -345,8 +348,54 @@ def _no_network(pdf) -> None:
         pass
 
 
+_DATA_MIME = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".bmp": "bmp", ".webp": "webp"}
+MAX_INLINE_IMAGE = 25 * 1024 * 1024
+
+
+def _inline_local_images(content: str, base: Path | None) -> str:
+    """
+    As imagens da pasta do próprio HTML entram no HTML como dados (data:), para o leitor isolado, que não
+    abre arquivos do usuário, desenhar o PDF. Aqui só se leem os bytes: quem interpreta a imagem é o leitor.
+    """
+    import base64
+    import html as h
+    import re
+
+    src_re = re.compile(r"""(?is)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+
+    def fix(m):
+        tag = m.group(0)
+        found = src_re.search(tag)
+        if not found:
+            return ""
+        src = h.unescape(next(g for g in found.groups() if g is not None)).strip()
+        if re.match(r"(?i)^data:image/(png|jpe?g|gif|bmp|webp);base64,", src):
+            return tag
+        local = _local_image(src, base)
+        mime = _DATA_MIME.get(local.suffix.lower()) if local is not None else None
+        if mime is None:
+            return ""
+        try:
+            if local.stat().st_size > MAX_INLINE_IMAGE:
+                return ""
+            data = base64.b64encode(local.read_bytes()).decode("ascii")
+        except OSError:
+            return ""
+        return tag[:found.start()] + f'src="data:image/{mime};base64,{data}"' + tag[found.end():]
+
+    return re.sub(r"(?is)<img\b[^>]*>", fix, content)
+
+
 def html_to_pdf(html: str, dest: Path, base: Path | None = None) -> None:
     """HTML simples (títulos, negrito, listas, tabelas, imagens). Se o HTML for complexo demais, fica o texto."""
+    import isolation
+    if isolation.remote() and base is not None:
+        html, base = _inline_local_images(html, base), None
+    _html_to_pdf(html, dest, base)
+
+
+@isolated(outputs=("dest",))
+def _html_to_pdf(html: str, dest: Path, base: Path | None = None) -> None:
     import re
 
     body = re.search(r"(?is)<body[^>]*>(.*)</body>", html)
@@ -367,6 +416,7 @@ def html_to_pdf(html: str, dest: Path, base: Path | None = None) -> None:
         pdf.output(str(dest))
 
 
+@isolated(inputs=("path",), outputs=("dest",))
 def docx_simplified(path: Path, dest: Path) -> None:
     """Sem Office nem LibreOffice: .docx → HTML (mammoth) → PDF. Mantém texto, títulos, listas e tabelas."""
     import mammoth

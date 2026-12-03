@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from isolation import isolated
 
 from core import format_ranges, parse_page_selection  # noqa: F401  (reexportados)
 
@@ -38,6 +39,7 @@ def _open(path: str | Path):
         raise UserError(__import__("i18n").trf("Não foi possível abrir o PDF ({}).", exc)) from None
 
 
+@isolated(inputs=("path",))
 def page_count(path: str | Path) -> int:
     with _open(path) as pdf:
         return len(pdf.pages)
@@ -86,29 +88,36 @@ class SplitPlan:
 
 def split(src: str | Path, parts: int, dest_for_part) -> list[Path]:
     """Divide em `parts` partes; `dest_for_part(n)` devolve o caminho da parte n (começando em 1)."""
-    with _open(src) as pdf:
-        total = len(pdf.pages)
-        if parts < 2:
-            raise UserError("Escolha pelo menos 2 partes.")
-        if parts > total:
-            from i18n import trf, trn
-            raise UserError(trf("O PDF tem {}; não dá para dividir em {} partes.",
-                                trn(total, "1 página", "{} páginas"), parts))
-        import pikepdf
+    total = page_count(src)
+    if parts < 2:
+        raise UserError("Escolha pelo menos 2 partes.")
+    if parts > total:
+        from i18n import trf, trn
+        raise UserError(trf("O PDF tem {}; não dá para dividir em {} partes.",
+                            trn(total, "1 página", "{} páginas"), parts))
+    outs = [Path(dest_for_part(n)) for n in range(1, len(SplitPlan(total, parts).ranges) + 1)]
+    _split_into(src, parts, outs)
+    return outs
 
-        outs = []
-        for n, (a, b) in enumerate(SplitPlan(total, parts).ranges, start=1):
+
+@isolated(inputs=("src",), outputs=("dests",))
+def _split_into(src: str | Path, parts: int, dests: list[Path]) -> None:
+    import pikepdf
+
+    with _open(src) as pdf:
+        ranges = SplitPlan(len(pdf.pages), parts).ranges
+        if len(ranges) != len(dests):
+            raise UserError("Escolha pelo menos 2 partes.")
+        for (a, b), path in zip(ranges, dests):
             with pikepdf.new() as dst:
                 for i in range(a - 1, b):
                     dst.pages.append(pdf.pages[i])
-                path = Path(dest_for_part(n))
                 _save(dst, path)
-                outs.append(path)
-        return outs
 
 
 # --- Extrair, remover, incluir, reorganizar -----------------------------------
 
+@isolated(inputs=("src",), outputs=("dest",))
 def extract(src: str | Path, dest: str | Path, pages: list[int]) -> int:
     """Novo PDF só com as páginas indicadas (começando em 1), na ordem dada."""
     import pikepdf
@@ -127,6 +136,7 @@ def extract(src: str | Path, dest: str | Path, pages: list[int]) -> int:
     return len(pages)
 
 
+@isolated(inouts=("path",))
 def remove(path: str | Path, pages: list[int]) -> int:
     """Remove as páginas do próprio arquivo. Devolve quantas páginas sobraram."""
     with _open(path) as pdf:
@@ -143,6 +153,7 @@ def remove(path: str | Path, pages: list[int]) -> int:
     return left
 
 
+@isolated(inouts=("target",), inputs=("source",))
 def insert(target: str | Path, source: str | Path, pages: list[int], at: int) -> int:
     """Inclui `pages` de `source` em `target`, antes da página `at` (1 = início; total+1 = fim)."""
     if not pages:
@@ -168,6 +179,7 @@ def insert(target: str | Path, source: str | Path, pages: list[int], at: int) ->
     return len(pages)
 
 
+@isolated(inouts=("path",))
 def arrange(path: str | Path, entries: list[tuple[int, int]]) -> None:
     """
     Reorganiza: `entries` é a nova ordem, como (página original começando em 1, rotação extra em graus).
@@ -206,6 +218,7 @@ def _save_inplace(pdf, path: str | Path) -> None:
 
 # --- Senha (criptografia padrão de PDF) ---------------------------------------------------
 
+@isolated(inputs=("path",))
 def is_encrypted(path: str | Path) -> bool:
     """O PDF pede senha para abrir? (Só a senha de dono, sem senha de abertura, não conta.)"""
     import pikepdf
@@ -230,6 +243,7 @@ def page_count_locked(path: str | Path) -> int | None:
     return max(counts) if counts else None
 
 
+@isolated(inputs=("path",))
 def check_password(path: str | Path, password: str) -> bool:
     import pikepdf
     try:
@@ -239,6 +253,7 @@ def check_password(path: str | Path, password: str) -> bool:
         return False
 
 
+@isolated(inputs=("src",), outputs=("dest",))
 def protect(src: str | Path, dest: str | Path, password: str) -> None:
     """
     Grava uma cópia com senha, na criptografia padrão de PDF (AES-256): qualquer leitor de PDF
@@ -252,6 +267,7 @@ def protect(src: str | Path, dest: str | Path, password: str) -> None:
                  object_stream_mode=pikepdf.ObjectStreamMode.generate)
 
 
+@isolated(inputs=("src",), outputs=("dest",))
 def unprotect(src: str | Path, dest: str | Path, password: str) -> None:
     """Grava uma cópia sem senha (precisa da senha atual)."""
     import pikepdf
@@ -329,6 +345,7 @@ def box_to_margins(media, rotate: int, box) -> tuple[float, float, float, float]
     return (dl, dt, dr, db)
 
 
+@isolated(inputs=("path",), worker="view")
 def page_boxes(path: str | Path) -> list[dict]:
     """Para cada página: MediaBox, CropBox e giro (para a tela de cortar)."""
     with _open(path) as pdf:
@@ -336,6 +353,7 @@ def page_boxes(path: str | Path) -> list[dict]:
                 for p in pdf.pages]
 
 
+@isolated(inouts=("path",))
 def crop_and_rotate(path: str | Path, pages: list[int], margins=None, rotate_by: int = 0) -> int:
     """
     Gira (`rotate_by`, em graus, no sentido horário) e corta (`margins` em pontos, como a página fica
@@ -540,6 +558,16 @@ class _OverlapChecker:
 
 def number_pages(path: str | Path, fmt: str = "n", position: str = "bottom_center", start: int = 1,
                  first_page: int = 1, size: float = 10.0, margin: float = 28.0, avoid_overlap: bool = True) -> int:
+    """Numera as páginas (ver _number_pages). Devolve quantas foram numeradas; detalhes em `LAST_NUMBERING`."""
+    global LAST_NUMBERING
+    LAST_NUMBERING = _number_pages(path, fmt, position, start, first_page, size, margin, avoid_overlap)
+    return LAST_NUMBERING.numbered
+
+
+@isolated(inouts=("path",))
+def _number_pages(path: str | Path, fmt: str = "n", position: str = "bottom_center", start: int = 1,
+                  first_page: int = 1, size: float = 10.0, margin: float = 28.0,
+                  avoid_overlap: bool = True) -> NumberReport:
     """
     Escreve o número em cada página, a partir de `first_page` (começando em 1), contando desde `start`.
     O número vira texto de verdade na página (Helvetica), na posição escolhida como a página aparece
@@ -547,13 +575,12 @@ def number_pages(path: str | Path, fmt: str = "n", position: str = "bottom_cente
     - Numerar de novo, na mesma posição, troca os números que o Prumo gravou antes (não empilha).
     - Se já houver texto ou tinta onde o número iria (número impresso no documento, carimbo, borda), o número
       é deslocado para o lado livre mais próximo, em vez de ficar por cima.
-    Devolve quantas páginas foram numeradas; os detalhes ficam em `LAST_NUMBERING`.
+    Devolve o relatório da numeração.
     """
     import math
 
     import pikepdf
 
-    global LAST_NUMBERING
     report = NumberReport()
     with _open(path) as pdf:
         n = len(pdf.pages)
@@ -616,5 +643,4 @@ def number_pages(path: str | Path, fmt: str = "n", position: str = "bottom_cente
             if tmp is not None:
                 tmp.unlink(missing_ok=True)
         _save_inplace(pdf, path)
-    LAST_NUMBERING = report
-    return report.numbered
+    return report

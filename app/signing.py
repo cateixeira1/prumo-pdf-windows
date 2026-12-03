@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from isolation import isolated
+
 from pdfops import UserError
 
 SUFFIX = " - assinado"
@@ -546,6 +548,7 @@ def _fields(pdf):
     return out
 
 
+@isolated(inputs=("path",), worker="view")
 def signature_count(path) -> int:
     """Quantas assinaturas digitais o PDF tem (0 se não tem, ou se não abre sem senha)."""
     import pikepdf
@@ -556,6 +559,7 @@ def signature_count(path) -> int:
         return 0
 
 
+@isolated(inputs=("path",), worker="view")
 def signature_field_count(path) -> int:
     """Quantos campos de assinatura o PDF tem, assinados ou vazios."""
     import pikepdf
@@ -579,6 +583,7 @@ def level_for(path, preferred: int = DEFAULT_LEVEL) -> tuple[int, str]:
     return (preferred if preferred in LEVELS else DEFAULT_LEVEL), "default"
 
 
+@isolated(inputs=("path",), worker="view")
 def docmdp_level(path) -> int | None:
     """Permissão da assinatura de certificação (1: nenhuma mudança; 2: formulários e assinaturas; 3: também anotações)."""
     import pikepdf
@@ -796,6 +801,21 @@ def sign_item(lib, item, signer, name: str, options: SignOptions):
 
 def describe_signatures(path) -> list[dict]:
     """Quem assinou e quando (sem validar a cadeia): para mostrar nos detalhes do PDF."""
+    from datetime import datetime
+    out = []
+    for s in _signatures_raw(path):
+        when = s.get("when") or ""
+        try:
+            when = __import__("i18n").fmt_datetime(datetime.fromisoformat(when)) if when else ""
+        except ValueError:
+            when = ""
+        out.append({"name": str(s.get("name") or ""), "when": when, "field": str(s.get("field") or "")})
+    return out
+
+
+@isolated(inputs=("path",), worker="view")
+def _signatures_raw(path) -> list[dict[str, str]]:
+    """Assinaturas do PDF (lidas no leitor isolado): nome do titular, data informada e campo."""
     from pyhanko.pdf_utils.reader import PdfFileReader
     out = []
     try:
@@ -807,8 +827,8 @@ def describe_signatures(path) -> list[dict]:
                 m = re.match(r"^(.*?):(\d{11}|\d{14})$", str(cn))
                 when = s.self_reported_timestamp
                 out.append({"name": m.group(1) if m else str(cn),
-                            "when": __import__("i18n").fmt_datetime(when) if when else "",
-                            "field": s.field_name})
+                            "when": when.isoformat() if when else "",
+                            "field": str(s.field_name or "")})
     except Exception:  # noqa: BLE001
         return []
     return out

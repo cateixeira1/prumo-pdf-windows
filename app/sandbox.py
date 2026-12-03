@@ -238,28 +238,52 @@ class Worker:
 
     # --- pedidos ----------------------------------------------------------
 
-    def _roundtrip(self, header: dict, blobs, timeout: float):
+    def _roundtrip(self, header: dict, blobs, timeout: float, on_progress=None):
+        """Envia um pedido e espera a resposta. Avisos de andamento renovam o prazo (operações longas)."""
         proc = self._proc
         self._killed_by_timer = False
+        state = {"timer": None}
 
         def expire():
             self._killed_by_timer = True
             proc.kill()
-        timer = threading.Timer(timeout, expire)
-        timer.daemon = True
-        timer.start()
+
+        def arm():
+            if state["timer"] is not None:
+                state["timer"].cancel()
+            state["timer"] = threading.Timer(timeout, expire)
+            state["timer"].daemon = True
+            state["timer"].start()
+        arm()
         try:
             proto.send(proc.stdin, header, blobs)
-            return proto.recv(proc.stdout, MAX_RESPONSE)
+            while True:
+                head, out = proto.recv(proc.stdout, MAX_RESPONSE)
+                if set(head) != {"progress"}:
+                    return head, out
+                arm()
+                p = head["progress"]
+                if on_progress is not None and isinstance(p, list) and len(p) == 3 \
+                        and all(isinstance(x, int) and not isinstance(x, bool) for x in p[:2]) \
+                        and isinstance(p[2], (str, type(None))):
+                    try:
+                        if p[2] is None:
+                            on_progress(p[0], p[1])
+                        else:
+                            on_progress(p[0], p[1], p[2])
+                    except Exception:  # noqa: BLE001
+                        pass
         except (OSError, EOFError, ValueError, proto.ProtocolError):
             timed_out = self._killed_by_timer
             self._discard()
             self.crashes += 1
             raise SandboxTimeout() if timed_out else SandboxCrashed()
         finally:
-            timer.cancel()
+            if state["timer"] is not None:
+                state["timer"].cancel()
 
-    def call(self, op: str, args: dict | None = None, blobs=(), timeout: float = 60.0, doc: Doc | None = None):
+    def call(self, op: str, args: dict | None = None, blobs=(), timeout: float = 60.0, doc: Doc | None = None,
+             on_progress=None):
         """Pede `op` ao leitor. Devolve (cabeçalho, blocos). Levanta SandboxError e derivados."""
         header = {"op": op, "args": args or {}}
         if doc is not None and doc.key in _unsafe:
@@ -272,7 +296,7 @@ class Worker:
                 if doc is not None:
                     header["doc"] = doc.key
                 try:
-                    head, out = self._roundtrip(header, list(blobs), timeout)
+                    head, out = self._roundtrip(header, list(blobs), timeout, on_progress)
                     if head.get("need_doc") and doc is not None and attempt == 0:
                         data = doc.data()
                         lh, _ = self._roundtrip({"op": "load", "args": {"key": doc.key}}, [data], timeout)
@@ -412,9 +436,13 @@ def _str(v) -> str:
 
 
 def render(source, page: int, px_width: int, password: str | None = None, name: str = "view",
-           timeout: float = 60.0):
-    """Página desenhada: (largura, altura, bytes por linha, pixels BGRx). None se a página não existe."""
-    head, blobs = worker(name).call("render", {"page": int(page), "px": int(px_width), "password": password},
+           timeout: float = 60.0, full: bool = False):
+    """
+    Página desenhada: (largura, altura, bytes por linha, pixels BGRx). None se a página não existe.
+    `full`: a página inteira (MediaBox), sem o recorte atual.
+    """
+    head, blobs = worker(name).call("render", {"page": int(page), "px": int(px_width), "password": password,
+                                               "full": bool(full)},
                                     timeout=timeout, doc=as_doc(source))
     if head.get("missing"):
         return None
@@ -490,6 +518,90 @@ def text_range(doc: Doc, page: int, a: int, b: int, password: str | None = None,
     head, _ = worker(name).call("text_range", {"password": password, "page": int(page), "a": int(a), "b": int(b)},
                                 doc=doc)
     return _str(head.get("text", ""))
+
+
+def _user_error(message: str):
+    from pdfops import UserError
+    return UserError(message)
+
+
+def _error_for(exc: SandboxError):
+    """Erro do leitor isolado → a exceção que o código do Prumo já sabe mostrar."""
+    known = {"UserError": ("pdfops", "UserError"), "FormError": ("forms", "FormError"),
+             "CompressError": ("compress", "CompressError")}
+    if exc.kind in known:
+        import importlib
+        mod, cls = known[exc.kind]
+        return getattr(importlib.import_module(mod), cls)(str(exc))
+    if exc.kind == "memory":
+        return _user_error(MEMORY_MESSAGE)
+    if exc.kind == "too_big":
+        return _user_error(TOO_BIG_MESSAGE)
+    if exc.kind in ("crashed", "timeout"):
+        return _user_error(UNSAFE_MESSAGE)
+    return exc
+
+
+def _write_atomic(dest: Path, data) -> None:
+    tmp = dest.with_name(dest.name + ".part")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, dest)
+
+
+def call_isolated(spec, args, kwargs):
+    """Roda no leitor isolado uma função marcada com @isolation.isolated (ver isolation.py)."""
+    import typed_json
+    bound = spec.signature().bind(*args, **kwargs)
+    bound.apply_defaults()
+    blobs: list[bytes] = []
+    send: dict = {}
+    dests: dict[str, Path] = {}
+    on_progress = None
+    for name, value in bound.arguments.items():
+        if name in spec.drop:
+            continue
+        if name == spec.progress:
+            on_progress = value
+            continue
+        if name in spec.inputs or name in spec.inouts:
+            multi = isinstance(value, (list, tuple))
+            refs = []
+            for p in (value if multi else [value]):
+                refs.append({"$in": len(blobs), "name": Path(p).name})
+                blobs.append(Doc(Path(p)).data())
+            send[name] = refs if multi else refs[0]
+            if name in spec.inouts:
+                if multi:
+                    raise TypeError("arquivo de entrada e saída tem de ser um só")
+                dests[name] = Path(value)
+        elif name in spec.outputs:
+            if isinstance(value, (list, tuple)):
+                send[name] = {"$out": name, "names": [Path(v).name for v in value]}
+                for i, v in enumerate(value):
+                    dests[f"{name}:{i}"] = Path(v)
+            else:
+                send[name] = {"$out": name, "name": Path(value).name}
+                dests[name] = Path(value)
+        else:
+            send[name] = typed_json.dump(value)
+    try:
+        head, out = worker(spec.worker).call("call", {"fn": spec.name, "args": send}, blobs, timeout=spec.timeout,
+                                             on_progress=on_progress)
+    except SandboxError as exc:
+        raise _error_for(exc) from None
+    files = head.get("files") or {}
+    if not isinstance(files, dict):
+        raise SandboxError(BAD_ANSWER, "protocol")
+    for name, idx in files.items():
+        if name not in dests or not isinstance(idx, int) or isinstance(idx, bool) or not 0 <= idx < len(out):
+            raise SandboxError(BAD_ANSWER, "protocol")
+    for name, idx in files.items():
+        _write_atomic(dests[name], out[idx])
+    try:
+        return typed_json.load(head.get("result"), spec.hints().get("return", object))
+    except typed_json.TypeMismatch:
+        raise SandboxError(BAD_ANSWER, "protocol") from None
 
 
 def probe(paths_to_read: list[str], dir_to_write: str, host: str = "1.1.1.1", port: int = 443,

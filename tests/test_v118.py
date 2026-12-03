@@ -105,7 +105,11 @@ def test_window_process_does_not_load_pdfium(pdfs, tmp_path):
         "core.analyze_pdf(p, True); core.page_count(p); core.extract_text(p); Library.analyze(p)\n"
         "reader.page_sizes(p); reader_text.TextLayer(p).page_text(0); reader_text.page_texts(p)\n"
         "import sandbox; sandbox.render(p, 0, 300); sandbox.search(p, 'teste', 0, 2)\n"
-        "print('PDFIUM', 'pypdfium2' in sys.modules, 'pikepdf' in sys.modules)\n"
+        "import pdfops, annotations, forms, signing, shutil, tempfile, os\n"
+        "q = os.path.join(tempfile.mkdtemp(), 'c.pdf'); shutil.copy(p, q)\n"
+        "pdfops.page_count(q); pdfops.page_boxes(q); pdfops.remove(q, [1]); annotations.read_marks(q)\n"
+        "forms.load(q); signing.signature_count(q); signing.describe_signatures(q); pdfops.is_encrypted(q)\n"
+        "print('PDFIUM', 'pypdfium2' in sys.modules, 'pikepdf' in sys.modules or 'pyhanko' in sys.modules)\n"
     ) % (str(ROOT / "app"), str(ROOT / "tests"), str(pdfs["digital"]))
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=180, env=env)
@@ -129,6 +133,77 @@ def test_bad_answers_are_refused(pdfs, monkeypatch):
     monkeypatch.setattr(sandbox.Worker, "call", fake_call)
     with pytest.raises(sandbox.SandboxError):
         sandbox.render(pdfs["digital"], 0, 10)
+
+
+# --- Funções de arquivo no leitor isolado (@isolation.isolated) -------------------------------
+
+def test_file_operations_run_in_the_isolated_reader(pdfs, tmp_path):
+    import shutil
+
+    import annotations
+    import compress
+    import convert
+    import core
+    import pdfops
+    w = sandbox.worker("batch")
+    w.ensure_started()
+    calls_before = w.starts
+    work = tmp_path / "ops.pdf"
+    shutil.copy(pdfs["digital"], work)
+    assert pdfops.page_count(work) == 4
+    assert pdfops.remove(work, [4]) == 3 and pdfops.page_count(work) == 3       # alterado no lugar
+    out = tmp_path / "extraido.pdf"
+    assert pdfops.extract(work, out, [1, 2]) == 2 and pdfops.page_count(out) == 2
+    parts = pdfops.split(work, 3, lambda n: tmp_path / f"parte{n}.pdf")
+    assert [pdfops.page_count(p) for p in parts] == [1, 1, 1]
+    merged = tmp_path / "junto.pdf"
+    assert core.merge_pdfs([out, parts[0]], merged) == 3
+    assert pdfops.number_pages(work) == 3 and pdfops.LAST_NUMBERING.numbered == 3
+    made = annotations.add_to_file(work, [(0, [(50.0, 700.0, 200.0, 720.0)], "green", "trecho")])
+    marks = annotations.read_marks(work)
+    assert made and marks[0][0].ref == made[0][1] and isinstance(marks[0][0], annotations.Mark)
+    seen = []
+    res = compress.compress(pdfs["scan"], tmp_path / "menor.pdf", "high", progress=lambda i, t: seen.append((i, t)))
+    assert isinstance(res, compress.Result) and (tmp_path / "menor.pdf").exists() and seen
+    page = tmp_path / "pagina.html"
+    img = tmp_path / "foto.png"
+    from PIL import Image
+    Image.new("RGB", (40, 30), "red").save(img)
+    page.write_text('<html><body><h1>Título</h1><img src="foto.png"><img src="https://exemplo.com/x.png"></body></html>',
+                    encoding="utf-8")
+    res = convert.convert([page], work_dir=tmp_path / "conv")
+    assert res.failed == [] and core.analyze_pdf(res.created[0], True).texts[0].strip().startswith("Título")
+    with pytest.raises(pdfops.UserError):
+        pdfops.remove(work, [99])
+    assert w.starts == calls_before        # tudo no mesmo leitor, sem cair
+
+
+def test_only_marked_functions_can_be_called(pdfs):
+    w = sandbox.worker("batch")
+    for fn in ("os.system", "pdfops._open", "subprocess.run", "pdfops.UserError", "library.Library.analyze"):
+        with pytest.raises(sandbox.SandboxError) as e:
+            w.call("call", {"fn": fn, "args": {}})
+        assert e.value.kind == "PermissionError", (fn, e.value.kind)
+
+
+def test_typed_json_refuses_what_was_not_asked():
+    import annotations
+    import typed_json
+    mark = annotations.Mark(0, "r", (1.0, 0.0, 0.0), [(1.0, 2.0, 3.0, 4.0)], "x")
+    data = typed_json.dump({0: [mark]})
+    assert typed_json.load(data, dict[int, list[annotations.Mark]]) == {0: [mark]}
+    bad = typed_json.dump({0: [mark]})
+    bad["__map__"][0][1][0]["__dc__"] = "Outra"
+    with pytest.raises(typed_json.TypeMismatch):
+        typed_json.load(bad, dict[int, list[annotations.Mark]])
+    extra = typed_json.dump(mark)
+    extra["codigo"] = "import os"
+    with pytest.raises(typed_json.TypeMismatch):
+        typed_json.load(extra, annotations.Mark)
+    with pytest.raises(typed_json.TypeMismatch):
+        typed_json.load(True, int)
+    with pytest.raises(typed_json.TypeMismatch):
+        typed_json.load({"__dc__": "Mark", "page": "0", "ref": "r", "color": [1, 0, 0]}, annotations.Mark)
 
 
 # --- Falha controlada ----------------------------------------------------------------------
