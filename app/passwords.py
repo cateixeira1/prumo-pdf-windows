@@ -90,8 +90,14 @@ def _clear_clipboard() -> None:
 
 
 def _on_quit() -> None:
-    if _clear["timer"] is not None:
-        _clear["timer"].stop()
+    from PySide6.QtCore import QCoreApplication
+    if QCoreApplication.instance() is None:
+        return
+    try:
+        if _clear["timer"] is not None:
+            _clear["timer"].stop()
+    except RuntimeError:                 # o QTimer já foi destruído junto com o aplicativo
+        pass
     _clear_clipboard()                   # ao fechar o Prumo, a senha copiada também sai da área de transferência
 
 
@@ -118,6 +124,10 @@ def copy_secret(text: str, clear_after_ms: int = 60_000) -> None:
         timer.setSingleShot(True)
         timer.timeout.connect(_clear_clipboard)
         app.aboutToQuit.connect(_on_quit)
+        # Também no fim do Python: o Windows pede o conteúdo da área de transferência ao Qt quando ele fecha,
+        # e esse conteúdo (um QMimeData do Python) não pode estar lá quando o interpretador já foi desmontado.
+        import atexit
+        atexit.register(_on_quit)
         _clear["timer"] = timer
     _clear["text"] = text
     _clear["timer"].start(clear_after_ms)

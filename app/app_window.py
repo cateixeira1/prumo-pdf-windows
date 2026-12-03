@@ -7,7 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QMimeData, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QStackedWidget
 
@@ -18,6 +18,69 @@ from ios_theme import T, app_icon
 from library import Library, default_root
 from pdfops import UserError
 from services import JobCenter, LibraryHub
+
+
+class _SessionWatch(QAbstractNativeEventFilter):
+    """
+    Avisa as janelas quando o Windows bloqueia a sessão (Win+L, troca de usuário) ou entra em suspensão.
+
+    É um filtro do aplicativo, e não um nativeEvent da janela, para poder sair antes do fim do Python: um
+    nativeEvent em Python chamado durante o encerramento do interpretador derruba o processo. O filtro sai,
+    e as janelas deixam de receber os avisos (WTSUnRegisterSessionNotification), quando o aplicativo fecha
+    ou o Python termina.
+    """
+    WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK = 0x02B1, 0x7
+    WM_POWERBROADCAST, PBT_APMSUSPEND = 0x0218, 0x4
+    _instance = None
+
+    def __init__(self):
+        super().__init__()
+        self.windows = {}  # hwnd -> weakref da janela
+
+    @classmethod
+    def watch(cls, window, hwnd: int) -> None:
+        import weakref
+        if cls._instance is None:
+            app = QCoreApplication.instance()
+            if app is None:
+                return
+            cls._instance = cls()
+            app.installNativeEventFilter(cls._instance)
+            app.aboutToQuit.connect(cls.stop)
+            import atexit
+            atexit.register(cls.stop)
+        cls._instance.windows[hwnd] = weakref.ref(window)
+
+    @classmethod
+    def stop(cls) -> None:
+        inst, cls._instance = cls._instance, None
+        if inst is None:
+            return
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.removeNativeEventFilter(inst)
+        try:
+            import ctypes
+            for hwnd in inst.windows:
+                ctypes.windll.wtsapi32.WTSUnRegisterSessionNotification(hwnd)
+        except Exception:  # noqa: BLE001
+            pass
+        inst.windows.clear()
+
+    def nativeEventFilter(self, event_type, message):
+        try:
+            if bytes(event_type) == b"windows_generic_MSG":
+                from ctypes import wintypes
+                msg = wintypes.MSG.from_address(int(message))
+                if (msg.message == self.WM_WTSSESSION_CHANGE and msg.wParam == self.WTS_SESSION_LOCK) or \
+                        (msg.message == self.WM_POWERBROADCAST and msg.wParam == self.PBT_APMSUSPEND):
+                    ref = self.windows.get(int(msg.hWnd or 0))
+                    window = ref() if ref else None
+                    if window is not None:
+                        window._on_session_lock()
+        except Exception:  # noqa: BLE001
+            pass
+        return False, 0
 
 
 class MainWindow(QMainWindow):
@@ -138,9 +201,6 @@ class MainWindow(QMainWindow):
         self.lock.show_lock()
 
     # --- Windows: travar junto com o Windows e esconder das capturas de tela ---
-    _WM_WTSSESSION_CHANGE, _WTS_SESSION_LOCK = 0x02B1, 0x7
-    _WM_POWERBROADCAST, _PBT_APMSUSPEND = 0x0218, 0x4
-
     def showEvent(self, e):
         super().showEvent(e)
         if sys.platform != "win32":
@@ -151,21 +211,13 @@ class MainWindow(QMainWindow):
                 import ctypes
                 if ctypes.windll.wtsapi32.WTSRegisterSessionNotification(hwnd, 0):   # NOTIFY_FOR_THIS_SESSION
                     self._wts_hwnd = hwnd
+                    _SessionWatch.watch(self, hwnd)
             except Exception:  # noqa: BLE001
                 pass
         self.apply_capture_protection()
 
-    def nativeEvent(self, event_type, message):
-        if sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG":
-            try:
-                from ctypes import wintypes
-                msg = wintypes.MSG.from_address(int(message))
-                if (msg.message == self._WM_WTSSESSION_CHANGE and msg.wParam == self._WTS_SESSION_LOCK) or \
-                        (msg.message == self._WM_POWERBROADCAST and msg.wParam == self._PBT_APMSUSPEND):
-                    QTimer.singleShot(0, self.lock_now)
-            except Exception:  # noqa: BLE001
-                pass
-        return super().nativeEvent(event_type, message)
+    def _on_session_lock(self):
+        QTimer.singleShot(0, self.lock_now)
 
     def apply_capture_protection(self) -> bool:
         """
