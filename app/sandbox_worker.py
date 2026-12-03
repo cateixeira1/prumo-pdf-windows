@@ -508,6 +508,23 @@ def _open_channels(args):
     return open(fd_in, "rb", buffering=0), open(fd_out, "wb", buffering=1 << 16)
 
 
+def fix_private_dirs() -> None:
+    """
+    No Windows, o Python novo cria as pastas de tempfile.mkdtemp (os.mkdir com 0o700) com uma lista de acesso
+    só para o usuário, o SYSTEM e os administradores. Dentro do AppContainer isso tranca o próprio leitor
+    fora da pasta que ele acabou de criar (o acesso exige também o SID do AppContainer): criar um arquivo
+    lá dentro falhava sem parar. Aqui as pastas herdam a lista de acesso da pasta temporária do leitor, que
+    já é só do usuário e deste AppContainer.
+    """
+    if sys.platform != "win32":
+        return
+    original = os.mkdir
+
+    def mkdir(path, mode=0o777, *, dir_fd=None):
+        return original(path, 0o777 if mode == 0o700 else mode, dir_fd=dir_fd)
+    os.mkdir = mkdir
+
+
 def limit_images() -> None:
     """Imagens: no máximo 100 milhões de pixels (uma folha A4 a 600 dpi tem 35 milhões); acima disso, erro."""
     import warnings
@@ -523,6 +540,7 @@ def main(args: list[str]) -> int:
     if len(args) < 3:
         return 2
     import faulthandler
+    fix_private_dirs()
     err = _stderr_file()
     if err is not None:
         sys.stderr = err
