@@ -65,6 +65,14 @@ class State:
             except OSError:
                 pass
 
+    def drop_file(self, key: str) -> None:
+        f = self.files.pop(key, None)
+        if f:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
     def path(self, key: str, suffix: str = ".pdf") -> str:
         """O documento num arquivo temporário do leitor, para funções que pedem um caminho."""
         data = self.data(key)
@@ -220,7 +228,11 @@ def op_analyze(st, h, a, blobs):
 
 def op_library_analyze(st, h, a, blobs):
     from library import Library
-    return {"result": Library.analyze_local(st.path(h.get("doc")))}, []
+    key = h.get("doc")
+    try:
+        return {"result": Library.analyze_local(st.path(key))}, []
+    finally:
+        st.drop_file(key)        # o arquivo temporário (texto claro) só existe durante a análise
 
 
 def op_search(st, h, a, blobs):

@@ -283,7 +283,8 @@ class TextLayer:
 
         import sandbox
 
-        self._doc = sandbox.Doc(Path(path).read_bytes())
+        import vault
+        self._doc = sandbox.Doc(vault.read_doc(path))
         self._password = password
         self.count = len(sandbox.page_sizes(self._doc, password))
         self._pages = OrderedDict()

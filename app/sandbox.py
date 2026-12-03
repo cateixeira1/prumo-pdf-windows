@@ -196,6 +196,7 @@ class Worker:
         threading.Thread(target=run, name=f"sandbox-{self.name}-stderr", daemon=True).start()
 
     def _start(self):
+        _clean_container_temp_once()
         granted = False
         while self._levels:
             level = self._levels[0]
@@ -336,6 +337,32 @@ class Worker:
         raise SandboxError(BAD_ANSWER, "protocol")
 
 
+_cleaned = False
+
+
+def _clean_container_temp_once() -> None:
+    """
+    Na primeira vez que um leitor abre neste processo (nenhum outro está rodando), apaga o que sobrou de leitores
+    e OCRs anteriores na pasta temporária do AppContainer: se um deles caiu, podia ter deixado uma cópia
+    decifrada de um documento ali.
+    """
+    global _cleaned
+    if _cleaned or sys.platform != "win32":
+        _cleaned = True
+        return
+    _cleaned = True
+    try:
+        import shutil
+
+        import winsandbox
+        temp = Path(winsandbox.container().temp)
+        for d in temp.iterdir():
+            if d.name.startswith(("prumo-leitor-", "prumo_job_", "tmp")):
+                shutil.rmtree(d, ignore_errors=True) if d.is_dir() else d.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _grant_own_folder() -> bool:
     """
     Programa fora de Arquivos de Programas (cópia portátil, pasta de testes): libera a pasta do Prumo para
@@ -374,7 +401,8 @@ class Doc:
         size = self.path.stat().st_size
         if size > MAX_DOC:
             raise SandboxError(TOO_BIG_MESSAGE, "too_big")
-        return self.path.read_bytes()
+        import vault
+        return vault.read_doc(self.path)          # arquivo do cofre: decifrado na memória, nunca no disco
 
 
 def as_doc(source) -> Doc:
@@ -562,13 +590,15 @@ def _error_for(exc: SandboxError):
 
 
 def _write_atomic(dest: Path, data) -> None:
-    """Grava por cima sem perder a marca de "baixado da internet" que o arquivo já tinha."""
+    """
+    Grava por cima sem perder a marca de "baixado da internet" que o arquivo já tinha. Destino .prumo (cofre):
+    o conteúdo é cifrado antes de tocar o disco, com chave de arquivo nova.
+    """
+    import vault
     import winsys
+    dest = Path(dest)
     zone = winsys.read_zone(dest)
-    tmp = dest.with_name(dest.name + ".part")
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, dest)
+    vault.write_doc(dest, bytes(data))
     winsys.write_zone(dest, zone)
 
 

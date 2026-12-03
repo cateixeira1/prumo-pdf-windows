@@ -145,13 +145,13 @@ class MainWindow(QMainWindow):
         self._input_events = {_E.MouseButtonPress, _E.KeyPress, _E.Wheel, _E.MouseMove}
         QApplication.instance().installEventFilter(self)
         QShortcut(QKeySequence("Ctrl+L"), self, self.lock_now)
-        if self.lock_enabled:
-            self._show_lock()
+        if self.lock_enabled and not (self.lib.vault is not None and self.lib.vault.unlocked):
+            self._show_lock()        # com cofre, a senha já foi pedida antes da janela abrir (vault_ui.startup_unlock)
         self._restart_idle()
 
     @property
     def lock_enabled(self) -> bool:
-        return bool(self.setting("app_lock_hash", ""))
+        return bool(self.setting("app_lock_hash", "")) or self.lib.vault is not None
 
     @property
     def is_locked(self) -> bool:
@@ -172,6 +172,9 @@ class MainWindow(QMainWindow):
         until = float(self.setting("app_lock_wait_until", 0) or 0)
         if now < until:
             return trf("Muitas tentativas. Tente de novo em {} s.", int(until - now) + 1)
+        if self.lib.vault is not None:           # cofre: a senha do cofre destranca (e devolve a chave)
+            import vault_ui
+            return vault_ui.unlock_with_password(self.lib.vault, self.settings, password)
         if self._verify_lock(password):
             self.set_setting("app_lock_failures", 0)
             self.set_setting("app_lock_wait_until", 0)
@@ -185,6 +188,12 @@ class MainWindow(QMainWindow):
         return False
 
     def _forgot_lock(self):
+        if self.lib.vault is not None:
+            import vault_ui
+            if vault_ui.recovery_sheet(self, self.lib.vault, self.settings):
+                self.lock.hide()
+                self._after_unlock()
+            return
         alert(self, "Esqueceu a senha do Prumo?",
               "Por segurança, não há como ver a senha. Dá para desfazer o bloqueio apagando a senha dos ajustes "
               "do Prumo: o passo a passo está no LEIA-ME (seção “Esqueci a senha do Prumo”). Os PDFs não são "
@@ -199,7 +208,33 @@ class MainWindow(QMainWindow):
         # As telas ficam escondidas por baixo da trava, e não só cobertas: programas que leem a janela pelas
         # funções de acessibilidade do Windows não veem nomes de arquivos nem o texto do PDF aberto.
         self.stack.hide()
+        if self.lib.vault is not None:
+            self._close_vault()
         self.lock.show_lock()
+
+    def _close_vault(self):
+        """
+        Trancar de verdade: fecha os documentos abertos, encerra o OCR e os leitores isolados (que têm páginas
+        decifradas na memória), esquece as miniaturas da memória e apaga a chave-mestra.
+        """
+        from screens import HomeScreen
+        while self.stack.count() > 1:
+            w = self.stack.widget(self.stack.count() - 1)
+            self.stack.removeWidget(w)
+            w.deleteLater()
+        if not isinstance(self.stack.widget(0), HomeScreen):
+            pass
+        try:
+            self.jobs.cancel_all()
+        except Exception:  # noqa: BLE001
+            pass
+        self.hub.thumbs.mem.clear()
+        self.hub.thumbs.best.clear()
+        self.hub.thumbs.used = 0
+        import sandbox
+        sandbox.shutdown()
+        self.lib._texts.clear()
+        self.lib.vault.lock()
 
     # --- Windows: travar junto com o Windows e esconder das capturas de tela ---
     def showEvent(self, e):
@@ -247,6 +282,12 @@ class MainWindow(QMainWindow):
 
     def _after_unlock(self):
         self.stack.show()
+        if self.lib.vault is not None:
+            self.lib.reload()
+            self.hub.analyze_pending()
+            self._library_changed()
+            import vault_ui
+            vault_ui.maybe_recheck_password(self)
         self._restart_idle()
         if self._pending_external:
             o, c = self._pending_external
@@ -424,7 +465,45 @@ class MainWindow(QMainWindow):
 
     def open_external(self, item):
         self.lib.mark_opened(item)
+        if self.lib.vault is not None:
+            # No cofre, o outro programa recebe uma cópia sem cifra numa pasta temporária (com aviso).
+            paths = self._plain_copies([item])
+            if paths:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths[0])))
+            return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(item.path)))
+
+    def _confirm_leave_vault(self, n: int = 1) -> bool:
+        """Aviso antes de uma cópia sair do cofre sem cifra (uma vez por sessão)."""
+        if self.lib.vault is None or getattr(self, "_leave_ok", False):
+            return True
+        idx = alert(self, "A cópia sai do cofre sem cifra",
+                    "Quem tiver acesso à cópia consegue ler o PDF. Para mandar a alguém com proteção, use "
+                    "“Proteger com senha” e envie a senha por outro canal.",
+                    [("Cancelar", "cancel"), ("Continuar", "default")])
+        self._leave_ok = idx == 1
+        return self._leave_ok
+
+    def _plain_copy(self, item, dest) -> None:
+        """Cópia decifrada de um PDF da biblioteca (com a marca de "baixado da internet", se houver)."""
+        import vault
+        vault.write_doc(Path(dest), vault.read_doc(item.path))
+        winsys.carry_zone(item.path, dest)
+
+    def _plain_copies(self, items) -> list:
+        """Cópias decifradas numa pasta temporária (apagada pela limpeza de temporários do Prumo)."""
+        if not self._confirm_leave_vault(len(items)):
+            return []
+        import tempfile
+        folder = Path(tempfile.mkdtemp(prefix="prumo_saida_"))
+        out = []
+
+        def run():
+            for it in items:
+                target = core.unique_path(folder / f"{it.name}.pdf")
+                self._plain_copy(it, target)
+                out.append(target)
+        return out if self.attempt(run) else []
 
     def read(self, item):
         """Leitor do próprio Prumo. Se houver as duas versões, pergunta qual ler (como no iPhone)."""
@@ -594,7 +673,8 @@ class MainWindow(QMainWindow):
         try:
             res = self.run_with_progress(title, lambda progress: convert.convert(
                 paths, combine_images=combine, combined_name=name, work_dir=self.lib.temp_path().with_suffix(""),
-                progress=progress, dewarp_photos=bool(self.setting("dewarp_photos", False)), safe_only=safe_only))
+                progress=progress, dewarp_photos=bool(self.setting("dewarp_photos", False)), safe_only=safe_only,
+                ext=self.lib.ext))
         except Exception as exc:  # noqa: BLE001
             self.show_error(f"{type(exc).__name__}: {exc}")
             return []
@@ -660,6 +740,12 @@ class MainWindow(QMainWindow):
         return [p for p in paths if p not in risky], set()
 
     def copy_files(self, paths):
+        if self.lib.vault is not None:
+            by_path = {str(i.path): i for i in self.lib.items}
+            items = [by_path[str(p)] for p in paths if str(p) in by_path]
+            paths = self._plain_copies(items)
+            if not paths:
+                return
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
         QGuiApplication.clipboard().setMimeData(mime)
@@ -671,7 +757,9 @@ class MainWindow(QMainWindow):
                                                   "PDF (*.pdf)")
             if not dest:
                 return
-            if self.attempt(lambda: (shutil.copy2(items[0].path, dest), winsys.carry_zone(items[0].path, dest))):
+            if not self._confirm_leave_vault():
+                return
+            if self.attempt(lambda: self._plain_copy(items[0], dest)):
                 self.set_setting("export_dir", str(Path(dest).parent))
                 self.toast("Cópia exportada.", "Mostrar", lambda: self.reveal(dest))
         else:
@@ -679,11 +767,13 @@ class MainWindow(QMainWindow):
             if not folder:
                 return
 
+            if not self._confirm_leave_vault(len(items)):
+                return
+
             def run():
                 for it in items:
                     target = core.unique_path(Path(folder) / f"{it.name}.pdf")
-                    shutil.copy2(it.path, target)
-                    winsys.carry_zone(it.path, target)
+                    self._plain_copy(it, target)
             if self.attempt(run):
                 self.set_setting("export_dir", folder)
                 self.toast(trf("{} cópias exportadas.", len(items)), "Mostrar", lambda: self.reveal(folder))
@@ -760,7 +850,12 @@ class MainWindow(QMainWindow):
             self.show_error("Espere o OCR terminar antes de mudar a pasta da biblioteca.")
             return
         import backup
-        joining = new_root.is_dir() and any(p for p in new_root.rglob("*.pdf") if backup.META_DIR not in p.parts)
+        joining = new_root.is_dir() and any(p for p in new_root.rglob("*") if p.suffix.lower() in (".pdf", ".prumo")
+                                            and backup.META_DIR not in p.parts)
+        if joining and self.lib.vault is not None:
+            self.show_error("Com o cofre ligado, a biblioteca só pode ir para uma pasta vazia: juntar com os PDFs de "
+                            "outra pasta deixaria parte deles fora do cofre.")
+            return
         if joining:
             idx = alert(self, "Juntar com a biblioteca da nuvem",
                         f"{new_root}\n\n" + tr("Essa pasta já tem PDFs (por exemplo, do Prumo no iPhone ou em outro "
@@ -807,9 +902,18 @@ class MainWindow(QMainWindow):
                     target = new_root / entry.name
                     if target.exists():
                         if entry.is_dir() and entry.name == ".prumo":
+                            if self.lib.vault is not None:      # o cofre (chaves e metadados) vai junto
+                                for f in list(entry.iterdir()):
+                                    if (target / f.name).exists():
+                                        raise UserError(trf("Já existe “{}” na nova pasta. Nada foi movido depois dele.",
+                                                            f.name))
+                                    shutil.move(str(f), str(target / f.name))
                             continue
                         raise UserError(trf("Já existe “{}” na nova pasta. Nada foi movido depois dele.", entry.name))
                     shutil.move(str(entry), str(target))
+                if self.lib.vault is not None:
+                    import vault
+                    self.lib.vault.keyfile = new_root / ".prumo" / vault.KEYFILE_NAME
         try:
             self.run_with_progress("Movendo os PDFs…", lambda _p: run())
         except UserError as exc:
@@ -929,8 +1033,26 @@ class MainWindow(QMainWindow):
         return ([p for p in open_paths if not winsys.network_host(p)],
                 [p for p in convert_paths if not winsys.network_host(p)])
 
+    def refresh_settings(self):
+        from screens import SettingsScreen
+        self.back()
+        self.push(SettingsScreen(self))
+
     def _swap_library(self, root: str):
         from screens import HomeScreen, SettingsScreen
+        import vault
+        meta = Path(root) / ".prumo"
+        cur = vault.current()
+        if vault.Vault.exists(meta) and (cur is None or not cur.unlocked or
+                                         cur.keyfile.resolve() != (meta / vault.KEYFILE_NAME).resolve()):
+            v = vault.Vault.load(meta / vault.KEYFILE_NAME)
+            res = alert(self, "Esta biblioteca tem cofre", "Digite a senha do cofre desta pasta.",
+                        [("Cancelar", "cancel"), ("Abrir", "default")], text="", secret=True)
+            if not isinstance(res, tuple) or res[0] != 1:
+                raise UserError("A biblioteca não foi trocada: o cofre dela continua trancado.")
+            import vault_ui
+            if vault_ui.unlock_with_password(v, self.settings, res[1]) is not True:
+                raise UserError("Senha incorreta. A biblioteca não foi trocada.")
         self.hub.shutdown()
         self.hub.changed.disconnect(self._library_changed)
         self.hub = LibraryHub(Library(root))

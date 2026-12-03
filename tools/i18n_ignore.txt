@@ -88,3 +88,10 @@ sandbox-{}-prestart
 sandbox-{}-stderr
 arquivo de entrada e saída tem de ser um só
 src="data:image/{};base64,{}"
+# Cofre: nomes técnicos e textos que não aparecem para o usuário
+Consolas
+Vault
+a chave de recuperação tem 20 bytes
+chave errada
+cofre-prumo v1 recuperacao
+cofre-prumo v1 {}

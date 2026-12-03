@@ -670,8 +670,10 @@ def _stamp_box(path, page_choice: str, position: str, index: int) -> tuple[int, 
     """(página, caixa no espaço do PDF) para o carimbo número `index` (0 = primeiro)."""
     import pikepdf
 
+    import io
+
     import pdfops
-    with pikepdf.open(str(path)) as pdf:
+    with pikepdf.open(io.BytesIO(path) if isinstance(path, (bytes, bytearray)) else str(path)) as pdf:
         n = len(pdf.pages)
         p = n - 1 if page_choice == "last" else 0
         page = pdf.pages[p].obj
@@ -718,10 +720,14 @@ def sign_file(src, dest, signer, name: str, options: SignOptions) -> None:
     if level == 1:
         raise UserError("A primeira assinatura deste PDF não permite mais nenhuma mudança, nem novas assinaturas.")
     field_name = f"Assinatura{count + 1}"
+    import io
+
+    import vault
+    data = vault.read_doc(src)          # do cofre: decifrado só na memória
     while True:
         try:
             import pikepdf
-            with pikepdf.open(str(src)) as pdf:
+            with pikepdf.open(io.BytesIO(data)) as pdf:
                 names = {str(f.get("/T", "")) for f in _fields(pdf)}
         except Exception:  # noqa: BLE001
             names = set()
@@ -729,7 +735,7 @@ def sign_file(src, dest, signer, name: str, options: SignOptions) -> None:
             break
         count += 1
         field_name = f"Assinatura{count + 1}"
-    page, box = _stamp_box(src, options.page, options.position, count) if options.stamp else (0, None)
+    page, box = _stamp_box(data, options.page, options.position, count) if options.stamp else (0, None)
     # a primeira é de certificação (DocMDP P=1, 2 ou 3, à escolha); as seguintes travam
     # o próprio campo (FieldMDP). Travar todos os campos (/All) faria uma terceira assinatura contar como
     # mudança proibida na segunda.
@@ -758,12 +764,10 @@ def sign_file(src, dest, signer, name: str, options: SignOptions) -> None:
                 inner_content_scaling=InnerScaling.NO_SCALING),
             background=None)
     pdf_signer = signers.PdfSigner(meta, signer, stamp_style=style, new_field_spec=spec)
-    tmp = Path(str(dest) + ".part")
-    with open(src, "rb") as inf:
-        w = IncrementalPdfFileWriter(inf, strict=False)
-        with open(tmp, "wb") as out:
-            pdf_signer.sign_pdf(w, output=out, bytes_reserved=24000)
-    os.replace(tmp, dest)
+    w = IncrementalPdfFileWriter(io.BytesIO(data), strict=False)
+    out = io.BytesIO()
+    pdf_signer.sign_pdf(w, output=out, bytes_reserved=24000)
+    vault.write_doc(dest, out.getvalue())     # destino .prumo (cofre): cifrado antes de tocar o disco
     _ = fields  # (import usado só para deixar claro de onde vêm os tipos)
 
 

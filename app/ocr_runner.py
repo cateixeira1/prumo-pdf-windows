@@ -33,7 +33,7 @@ def kill_tree(proc: QProcess):
 
 # Pastas e arquivos temporários do Prumo que podem ter conteúdo de PDFs (cópias para desfazer, OCR, conversão).
 STALE_PREFIXES = ("prumo_ocr_", "prumo_job_", "prumo_desfazer_", "prumo_src_", "prumo_conv_", "prumo_docx_",
-                  "prumo_lo_", "prumo_restore_")
+                  "prumo_lo_", "prumo_restore_", "prumo_saida_")
 
 
 def clean_stale_temp():
@@ -75,9 +75,10 @@ class SandboxedOcr:
         # os.mkdir sem 0o700: a pasta herda o acesso da pasta do contêiner (usuário + contêiner).
         self.dir = base / f"prumo_job_{secrets.token_hex(6)}"
         os.makedirs(self.dir)
+        import vault
         src = Path(job["input"])
-        self.staged_in = self.dir / ("entrada" + (src.suffix or ".pdf"))
-        shutil.copyfile(src, self.staged_in)
+        self.staged_in = self.dir / "entrada.pdf"
+        self.staged_in.write_bytes(vault.read_doc(src))   # do cofre: decifrado só na pasta do contêiner
         self.staged_out = self.dir / "saida.pdf"
         self.status = self.dir / "status.jsonl"
         self.status.touch()
@@ -184,6 +185,14 @@ class OcrRunner(QObject):
         self.dir = Path(tempfile.mkdtemp(prefix="prumo_job_"))
         self.status = self.dir / "status.jsonl"
         self.status.touch()
+        self.real_output = None
+        import vault
+        if vault.is_sealed(job["input"]) or str(job["output"]).lower().endswith(vault.EXT):
+            # Cofre sem AppContainer: o OCR (que não tem a chave) trabalha numa cópia na pasta temporária.
+            staged_in = self.dir / "entrada.pdf"
+            staged_in.write_bytes(vault.read_doc(job["input"]))
+            self.real_output, self.save_txt = Path(job["output"]), bool(job.get("save_txt"))
+            job = dict(job, input=str(staged_in), output=str(self.dir / "saida.pdf"))
         job = dict(job, status_file=str(self.status))
         job_file = self.dir / "job.json"
         job_file.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
@@ -238,12 +247,26 @@ class OcrRunner(QObject):
             line = line.strip()
             if line:
                 try:
-                    self.event.emit(json.loads(line))
+                    ev = json.loads(line)
                 except json.JSONDecodeError:
-                    pass
+                    continue
+                if isinstance(ev, dict) and self.real_output is not None and ev.get("output"):
+                    ev["output"] = str(self.real_output)
+                self.event.emit(ev)
 
     def _on_finished(self, code, _status):
         self._poll()
         self.timer.stop()
+        if self.real_output is not None and code == 0:
+            import sandbox
+            out = self.dir / "saida.pdf"
+            try:
+                if out.exists():
+                    sandbox._write_atomic(self.real_output, out.read_bytes())
+                txt = out.with_suffix(".txt")
+                if self.save_txt and txt.exists():
+                    shutil.copyfile(txt, self.real_output.with_suffix(".txt"))
+            except Exception:  # noqa: BLE001
+                code = 1
         self.finished.emit(code)
         shutil.rmtree(self.dir, ignore_errors=True)

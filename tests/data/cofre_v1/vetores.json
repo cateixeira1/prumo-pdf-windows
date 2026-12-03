@@ -1,0 +1,9 @@
+{
+ "password": "senha de teste do cofre",
+ "recovery": "MRSW-MZ3I-NFVG-W3DN-NZXX-A4LS-ON2H-K5TX-3RHZ",
+ "master_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+ "exemplo_sha256": "6b8202d8f0dd852cfe7872dd26b479f1d58ca322eb962849dcba887de4b404dd",
+ "grande_sha256": "fd0f8fd64546cfe1391a84a1c8ae8f3ffd4a00078f9cb6c0cc2074c6fabc63a3",
+ "grande_size": 1048699,
+ "note": "Vetores do formato Cofre Prumo v1. O iPhone deve abrir estes arquivos com a senha e com a chave de recuperação."
+}

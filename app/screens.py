@@ -2618,6 +2618,9 @@ class SettingsScreen(Screen):
             "usa a criptografia padrão de PDF (AES-256) e abre em qualquer leitor com a senha.", 13, 400, "secondary"))
         c.addWidget(card)
 
+        import vault_ui
+        vault_ui.vault_section(app, c, SectionTitle, small_button, status_row)
+
         ransomware_section(app, c, small_button)
 
         import sign_ui

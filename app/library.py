@@ -168,6 +168,8 @@ def sanitize(name: str) -> str:
     s = _BAD_CHARS.sub("-", name.replace("\n", " ")).strip()
     if s.lower().endswith(".pdf"):
         s = s[:-4]
+    elif s.lower().endswith(".prumo"):
+        s = s[:-6]
     s = s.strip(" .")
     if s.upper() in _RESERVED:
         s += "_"
@@ -219,7 +221,18 @@ class Library:
         key = hashlib.sha1(str(self.root.resolve()).lower().encode()).hexdigest()[:12]
         local = Path(local_dir) if local_dir else local_data_dir() / key
         self.meta_dir = self.root / META_DIR
-        self.meta_file = self.meta_dir / "library.json"
+        # Cofre (1.19.0): com o arquivo de chaves na pasta, os PDFs ficam cifrados (.prumo) e os metadados
+        # vão para biblioteca.prumo. O cofre tem de estar aberto (vault.current) antes de criar a biblioteca.
+        import vault as _vault
+        self.vault = None
+        if _vault.Vault.exists(self.meta_dir):
+            v = _vault.require()
+            if v.keyfile.resolve() != (self.meta_dir / _vault.KEYFILE_NAME).resolve():
+                raise _vault.WrongVault("O cofre aberto não é o desta biblioteca.")
+            self.vault = v
+        self.ext = _vault.EXT if self.vault is not None else ".pdf"
+        self.meta_file = self.meta_dir / ("biblioteca.prumo" if self.vault is not None else "library.json")
+        self.strays_sealed = 0
         self.versions_dir = local / "Versions"
         self.text_dir = local / "Text"
         self.thumbs_dir = local / "Thumbs"
@@ -250,7 +263,16 @@ class Library:
             fn()
 
     # --- leitura ---
+    @property
+    def locked(self) -> bool:
+        """Biblioteca com cofre trancado: nada é lido nem gravado até destrancar."""
+        return self.vault is not None and not self.vault.unlocked
+
     def reload(self) -> None:
+        if self.locked:
+            return
+        if self.vault is not None:
+            self._seal_strays()
         self._sync_disk()
         files, dirs = [], []
         tree = hashlib.sha1()        # a mesma conta de _scan_tree, feita na mesma passada pela pasta
@@ -262,7 +284,9 @@ class Library:
             for d in dirnames:
                 dirs.append(f"{rel_dir}/{d}" if rel_dir else d)
             for f in sorted(filenames):
-                if f.startswith(".") or not f.lower().endswith(".pdf"):
+                if f.startswith(".") or f.lower().endswith(".part"):
+                    continue
+                if not f.lower().endswith(self.ext):
                     continue
                 full = Path(dirpath) / f
                 try:
@@ -308,6 +332,8 @@ class Library:
 
     def reload_if_changed(self) -> bool:
         """Para a sincronização: só recarrega se algo mudou na pasta (ou no library.json)."""
+        if self.locked:
+            return False
         if self._scan_tree() == self._tree and self._stamp() == self._disk_stamp:
             return False
         self.reload()
@@ -319,7 +345,7 @@ class Library:
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
             h.update(dirpath.encode("utf-8", "surrogatepass"))
             for f in sorted(filenames):
-                if f.lower().endswith(".pdf") and not f.startswith("."):
+                if f.lower().endswith((".pdf", self.ext)) and not f.startswith("."):
                     try:
                         st = os.stat(os.path.join(dirpath, f))
                     except OSError:
@@ -388,9 +414,14 @@ class Library:
     def text(self, id: str) -> str:
         if id not in self._texts:
             try:
-                self._texts[id] = (self.text_dir / f"{id}.txt").read_text(encoding="utf-8")
-            except OSError:
+                raw = (self.text_dir / f"{id}.txt").read_bytes()
+                if self.vault is not None:
+                    raw = self.vault.open_local(raw, "texto")
+                self._texts[id] = raw.decode("utf-8")
+            except (OSError, ValueError):
                 self._texts[id] = ""
+            except Exception:  # noqa: BLE001 - cofre trancado: sem texto por enquanto (não guarda)
+                return ""
         return self._texts[id]
 
     # --- análise em segundo plano ---
@@ -468,11 +499,14 @@ class Library:
 
     def apply_analysis(self, id: str, sig: str, result: dict) -> None:
         meta = self._metas.get(id)
-        if meta is None:
+        if meta is None or self.locked:
             return
         folded = fold(result.get("text") or "")
         try:
-            (self.text_dir / f"{id}.txt").write_text(folded, encoding="utf-8")
+            raw = folded.encode("utf-8")
+            if self.vault is not None:
+                raw = self.vault.seal_local(raw, "texto")      # o texto extraído também fica cifrado
+            (self.text_dir / f"{id}.txt").write_bytes(raw)
         except OSError:
             pass
         self._texts[id] = folded
@@ -502,7 +536,10 @@ class Library:
 
     def _read_disk(self) -> list[dict]:
         try:
-            data = json.loads(self.meta_file.read_text(encoding="utf-8"))
+            raw = self.meta_file.read_bytes()
+            if self.vault is not None:
+                raw = self.vault.open(raw)
+            data = json.loads(raw.decode("utf-8"))
         except (OSError, ValueError):
             return []
         if not isinstance(data, list):
@@ -610,16 +647,20 @@ class Library:
             return DocMeta(path=rel)
 
     def save_meta(self) -> None:
+        if self.locked:
+            return
         self._sync_disk()
         local = {m.path.lower() for m in self._metas.values()}
         rows = [asdict(m) for m in sorted(self._metas.values(), key=lambda m: m.path)]
         # Arquivos que outro aparelho registrou e que ainda não chegaram aqui pela nuvem: ficam no arquivo.
         rows += [e for p, e in self._disk_entries.items() if p not in local and p not in self._known]
-        data = json.dumps(rows, ensure_ascii=False, indent=1)
-        tmp = self.meta_file.with_name("library.json.part")
+        data = json.dumps(rows, ensure_ascii=False, indent=1).encode("utf-8")
+        if self.vault is not None:
+            data = self.vault.seal(data, {"kind": "biblioteca"})
+        tmp = self.meta_file.with_name(self.meta_file.name + ".part")
         try:
             self.meta_dir.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(data, encoding="utf-8")
+            tmp.write_bytes(data)
             os.replace(tmp, self.meta_file)
         except OSError:
             return
@@ -656,15 +697,15 @@ class Library:
     def unique_path(self, folder: str, base: str) -> Path:
         d = self.folder_path(folder)
         clean = sanitize(base)
-        cand = d / f"{clean}.pdf"
+        cand = d / f"{clean}{self.ext}"
         n = 2
         while cand.exists():
-            cand = d / f"{clean} ({n}).pdf"
+            cand = d / f"{clean} ({n}){self.ext}"
             n += 1
         return cand
 
     def temp_path(self, name: str | None = None) -> Path:
-        return self.temp_dir / f"{name or uuid.uuid4().hex}.pdf"
+        return self.temp_dir / f"{name or uuid.uuid4().hex}{self.ext}"
 
     # --- pastas ---
     def create_folder(self, name: str, parent: str = "") -> str:
@@ -703,7 +744,7 @@ class Library:
     # --- arquivos ---
     def rename(self, item: PDFItem, new_name: str) -> None:
         clean = sanitize(new_name)
-        dest = item.path.with_name(f"{clean}.pdf")
+        dest = item.path.with_name(f"{clean}{self.ext}")
         if dest == item.path:
             return
         if dest.exists() and str(dest).lower() != str(item.path).lower():
@@ -778,11 +819,114 @@ class Library:
             if p.suffix.lower() != ".pdf" or not p.is_file():
                 continue
             dest = self.unique_path(folder, p.stem)
-            shutil.copy2(p, dest)
-            winsys.carry_zone(p, dest)                 # P12: a cópia na biblioteca mantém a marca da internet
+            self.store_copy(p, dest)
             rels.append(self.rel_of(dest))
         self.reload()
         return [i for i in (self.item_by_path(r) for r in rels) if i]
+
+    def store_copy(self, src: Path, dest: Path) -> None:
+        """
+        Copia um arquivo de fora para dentro da biblioteca. No cofre, o conteúdo entra cifrado (com o nome e a
+        marca de "baixado da internet" nos metadados cifrados); fora dele, é uma cópia comum.
+        """
+        import vault as _vault
+        src, dest = Path(src), Path(dest)
+        zone = winsys.read_zone(src)
+        if self.vault is not None and dest.suffix.lower() == _vault.EXT:
+            data = _vault.read_doc(src)
+            meta = {"name": src.name, "modified": int(src.stat().st_mtime), "added": int(time.time())}
+            if zone:
+                meta["zone"] = zone
+            payload = self.vault.seal(data, meta)
+            tmp = dest.with_name(dest.name + ".part")
+            tmp.write_bytes(payload)
+            os.replace(tmp, dest)
+        else:
+            shutil.copy2(src, dest)
+        winsys.write_zone(dest, zone)
+
+    def migrate_to_vault(self, v, progress=None) -> int:
+        """
+        Liga o cofre nesta biblioteca: cada PDF vira .prumo (conferido antes de o original ser apagado), os
+        metadados vão para biblioteca.prumo, o texto extraído e os resumos passam a ser cifrados, e as cópias
+        locais em texto claro (miniaturas, versões para desfazer) são apagadas. Devolve quantos PDFs cifrou.
+        """
+        import hashlib as _h
+
+        import vault as _vault
+        self.reload()
+        old_meta = self.meta_file
+        self.vault, self.ext = v, _vault.EXT
+        self.meta_file = self.meta_dir / "biblioteca.prumo"
+        items = list(self.items)
+        done = 0
+        for k, it in enumerate(items, 1):
+            if progress:
+                progress(k, len(items), it.name)
+            src = it.path
+            dest = self.unique_path(it.folder, it.name)
+            original = src.read_bytes()
+            self.store_copy(src, dest)
+            if _h.sha256(v.open(dest.read_bytes())).digest() != _h.sha256(original).digest():
+                dest.unlink(missing_ok=True)
+                raise UserError(trf("Não foi possível conferir a cópia cifrada de “{}”. Nada foi apagado.", it.name))
+            it.meta.path = self.rel_of(dest)
+            it.meta.has_undo = False
+            src.unlink()
+            done += 1
+        self._seal_strays()
+        # texto extraído: cifrado; miniaturas e versões para desfazer: apagadas (refeitas quando precisar)
+        for f in self.text_dir.glob("*.txt"):
+            try:
+                raw = f.read_bytes()
+                if not raw.startswith(b"PRL1"):
+                    f.write_bytes(v.seal_local(raw, "texto"))
+            except OSError:
+                pass
+        for d in (self.thumbs_dir, self.versions_dir):
+            for f in d.glob("*"):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+        import summary as _summary
+        store = Path(self.root, *_summary.STORE_DIR)
+        for f in store.glob("*.json") if store.is_dir() else []:
+            try:
+                raw = f.read_bytes()
+                if not _vault.is_sealed(raw):
+                    tmp = f.with_suffix(".tmp")
+                    tmp.write_bytes(v.seal(raw, {"kind": "resumo"}))
+                    os.replace(tmp, f)
+            except OSError:
+                pass
+        self._texts.clear()
+        self._disk_stamp = None
+        self._disk_entries = {}
+        self.save_meta()
+        if old_meta != self.meta_file:
+            old_meta.unlink(missing_ok=True)
+        self.reload()
+        return done
+
+    def _seal_strays(self) -> None:
+        """PDF solto na pasta do cofre (copiado pelo Explorador ou por outro aparelho): é cifrado e o original some."""
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != META_DIR]
+            for f in filenames:
+                if f.startswith(".") or not f.lower().endswith(".pdf"):
+                    continue
+                src = Path(dirpath) / f
+                if _sealed(src):
+                    continue
+                rel_dir = os.path.relpath(dirpath, self.root).replace(os.sep, "/")
+                folder = "" if rel_dir == "." else rel_dir
+                try:
+                    self.store_copy(src, self.unique_path(folder, src.stem))
+                    src.unlink()
+                    self.strays_sealed += 1
+                except (OSError, UserError, ValueError):
+                    continue
 
     def register(self, full: Path, origin=None, **meta_fields) -> PDFItem | None:
         """
@@ -791,6 +935,8 @@ class Library:
         """
         if origin is not None:
             winsys.carry_zone(origin, full)
+        if self.vault is not None and not _sealed(full):
+            raise UserError("O arquivo foi gravado fora do cofre. Nada foi incluído na biblioteca.")
         meta = DocMeta(path=self.rel_of(full), **meta_fields)
         self._metas[meta.id] = meta
         self.save_meta()
@@ -801,7 +947,11 @@ class Library:
         """Move um arquivo pronto (ex.: resultado do OCR) para a biblioteca. `origin`: ver register."""
         dest = self.unique_path(folder, name)
         zone = winsys.read_zone(tmp)
-        shutil.move(str(tmp), str(dest))
+        if self.vault is not None and not _sealed(tmp):
+            self.store_copy(Path(tmp), dest)             # arquivo pronto em texto claro: entra cifrado
+            Path(tmp).unlink(missing_ok=True)
+        else:
+            shutil.move(str(tmp), str(dest))
         winsys.write_zone(dest, zone)
         item = self.register(dest, origin=origin, **meta_fields)
         if item is None:
@@ -885,6 +1035,11 @@ def _hide(path: Path) -> None:
             ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x02)  # FILE_ATTRIBUTE_HIDDEN
         except Exception:
             pass
+
+
+def _sealed(path) -> bool:
+    import vault as _vault
+    return _vault.is_sealed(path)
 
 
 def _remove_to_trash(path: Path) -> None:

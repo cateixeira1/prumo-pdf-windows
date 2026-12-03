@@ -30,7 +30,8 @@ def summary_name(item) -> str:
 
 
 def _rel(item, name: str) -> str:
-    return f"{item.folder}/{name}.pdf" if item.folder else f"{name}.pdf"
+    ext = Path(item.rel).suffix or ".pdf"          # .prumo no cofre
+    return f"{item.folder}/{name}{ext}" if item.folder else f"{name}{ext}"
 
 
 def summary_rel(item, lib=None) -> str:
@@ -76,7 +77,10 @@ def _store_path(lib, rel: str) -> Path:
 def load_store(lib, rel: str) -> dict | None:
     p = _store_path(lib, rel)
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        raw = p.read_bytes()
+        if getattr(lib, "vault", None) is not None:
+            raw = lib.vault.open(raw)              # no cofre, os trechos guardados também ficam cifrados
+        data = json.loads(raw.decode("utf-8"))
         return data if isinstance(data, dict) and isinstance(data.get("excerpts"), list) else None
     except (OSError, ValueError):
         return None
@@ -86,7 +90,10 @@ def save_store(lib, rel: str, data: dict) -> None:
     p = _store_path(lib, rel)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    raw = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
+    if getattr(lib, "vault", None) is not None:
+        raw = lib.vault.seal(raw, {"kind": "resumo"})
+    tmp.write_bytes(raw)
     tmp.replace(p)
 
 
@@ -135,13 +142,14 @@ def build_pdf(dest, source_name: str, excerpts: list[dict], header: bool = True)
         pdf.set_text_color(115, 115, 115)
         write(5, pages_label(ex.get("pages", []), lang))
         pdf.ln(7)
-    pdf.output(str(dest))
+    import vault
+    vault.write_doc(dest, bytes(pdf.output()))      # no cofre (.prumo), cifrado antes de tocar o disco
     return pdf.page_no()
 
 
 def _write(dest: Path, base_file: Path | None, base_pages: int, source_name: str, excerpts: list[dict]) -> None:
     """Monta o resumo: as primeiras `base_pages` páginas de `base_file` e, depois, os trechos."""
-    tmp = dest.with_name(dest.name + ".resumo.pdf")
+    tmp = dest.with_name(dest.name + ".resumo" + dest.suffix)      # .prumo no cofre: cifrado já ao gravar
     try:
         build_pdf(tmp, source_name, excerpts, header=base_pages == 0)
         if base_pages and base_file is not None:

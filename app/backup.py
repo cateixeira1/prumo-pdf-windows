@@ -122,6 +122,9 @@ def merge_move(old_root: Path, library) -> tuple[int, int]:
     Devolve (PDFs trazidos, PDFs que já estavam lá).
     """
     old_root = Path(old_root)
+    if (old_root / META_DIR / "cofre.prumo").exists():
+        from pdfops import UserError
+        raise UserError("Com o cofre ligado, a biblioteca só pode ir para uma pasta vazia.")
     res = restore(old_root, library)
     for p in sorted(old_root.rglob("*.pdf")):
         if META_DIR in p.relative_to(old_root).parts:
@@ -161,7 +164,37 @@ def cloud_of(path: Path, clouds: list[tuple[str, Path]] | None = None) -> str | 
 # --- Cópia de segurança -------------------------------------------------------------
 
 def _count_pdfs(root: Path) -> int:
-    return sum(1 for p in root.rglob("*.pdf") if META_DIR not in p.parts)
+    return sum(1 for p in root.rglob("*") if p.suffix.lower() in (".pdf", ".prumo") and META_DIR not in p.parts)
+
+
+def _plain_digest(path: Path) -> str:
+    """SHA-256 do conteúdo (decifrado, se for do cofre)."""
+    import vault
+    if vault.is_sealed(path):
+        known = vault.content_sha256(path)
+        if known:
+            return known
+        return hashlib.sha256(vault.read_doc(path)).hexdigest()
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _find_same_in_vault(path: Path, library):
+    """No cofre, os arquivos cifrados não batem byte a byte: compara o SHA-256 do conteúdo (dos metadados)."""
+    try:
+        d = _plain_digest(path)
+    except Exception:  # noqa: BLE001
+        return None
+    for it in library.items:
+        try:
+            if _plain_digest(it.path) == d:
+                return it
+        except Exception:  # noqa: BLE001
+            continue
+    return None
 
 
 def make_copy(library_root: Path, dest_dir: Path) -> tuple[Path, int]:
@@ -275,11 +308,18 @@ def restore(source: Path, library) -> RestoreResult:
         favorites = set()
         meta = source / META_DIR / "library.json"
         try:
-            for d in json.loads(meta.read_text(encoding="utf-8")):
+            raw = meta.read_bytes() if meta.exists() else b""
+            sealed_meta = source / META_DIR / "biblioteca.prumo"
+            if not raw and sealed_meta.exists() and getattr(library, "vault", None) is not None:
+                raw = library.vault.open(sealed_meta.read_bytes())      # cópia do mesmo cofre
+            for d in json.loads(raw.decode("utf-8")):
                 if isinstance(d, dict) and d.get("favorite") and d.get("path"):
                     favorites.add(str(d["path"]).replace("\\", "/").lower())
-        except (OSError, ValueError, TypeError):
+        except Exception:  # noqa: BLE001
             pass
+        in_vault = getattr(library, "vault", None) is not None
+        if in_vault:
+            return _restore_into_vault(source, library, res, favorites)
 
         new_favorites = []
         for p in sorted(source.rglob("*")):
@@ -313,6 +353,8 @@ def restore(source: Path, library) -> RestoreResult:
 def find_same_file(path: Path, library):
     """PDF da biblioteca com o mesmo conteúdo deste arquivo (para não importar duas vezes)."""
     path = Path(path)
+    if getattr(library, "vault", None) is not None:
+        return _find_same_in_vault(path, library)
     try:
         size = path.stat().st_size
     except OSError:
@@ -328,3 +370,42 @@ def find_same_file(path: Path, library):
         except OSError:
             continue
     return None
+
+
+def _restore_into_vault(source: Path, library, res: RestoreResult, favorites: set) -> RestoreResult:
+    """
+    Restaurar para dentro do cofre: PDFs comuns entram cifrados; arquivos .prumo só do mesmo cofre (os de
+    outro cofre precisariam da senha dele e ficam de fora, contados em `skipped`).
+    """
+    import vault
+    new_favorites = []
+    for p in sorted(source.rglob("*")):
+        if not p.is_file() or p.suffix.lower() not in (".pdf", ".prumo") or META_DIR in p.relative_to(source).parts:
+            continue
+        rel = p.relative_to(source)
+        try:
+            if p.suffix.lower() == ".prumo":
+                library.vault.meta_of(p.read_bytes()[:vault.HEAD_SIZE + vault.MAX_META])   # é deste cofre?
+            if _find_same_in_vault(p, library) is not None:
+                res.skipped += 1
+                continue
+        except vault.VaultError:
+            res.skipped += 1
+            continue
+        folder = "/".join(rel.parts[:-1])
+        (library.root / folder).mkdir(parents=True, exist_ok=True) if folder else None
+        dest = library.unique_path(folder, p.stem)
+        if p.suffix.lower() == ".prumo":
+            shutil.copy2(p, dest)
+        else:
+            library.store_copy(p, dest)
+        res.added += 1
+        if rel.as_posix().lower() in favorites:
+            new_favorites.append(library.rel_of(dest))
+    library.reload()
+    for rel in new_favorites:
+        it = library.item_by_path(rel)
+        if it is not None:
+            library.set_favorite(it, True)
+            res.favorites += 1
+    return res

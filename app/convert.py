@@ -649,7 +649,7 @@ def office_document_to_pdf(src: Path, dest: Path, safe_only: bool = False) -> bo
 
 def convert(paths: list[str | Path], combine_images: bool = False, combined_name: str | None = None,
             work_dir: Path | None = None, progress=None, dewarp_photos: bool = False,
-            safe_only: set[str] | None = None) -> Result:
+            safe_only: set[str] | None = None, ext: str = ".pdf") -> Result:
     """
     Converte os arquivos para PDFs numa pasta temporária (quem chama move para a biblioteca).
     PDFs na lista são ignorados aqui. `progress(i, total, nome)` é chamado antes de cada arquivo.
@@ -673,7 +673,9 @@ def convert(paths: list[str | Path], combine_images: bool = False, combined_name
         name = (combined_name or first.stem) if len(group) > 1 else first.stem
         if progress:
             progress(n, len(jobs), first.name if len(group) == 1 else __import__("i18n").trf("{} imagens", len(group)))
-        dest = work / f"{n:03d}.pdf"
+        # Com cofre (ext .prumo), o que o Prumo mesmo converte já é gravado cifrado. Office e LibreOffice são
+        # programas de fora e gravam um PDF comum, que a biblioteca cifra ao receber.
+        dest = work / f"{n:03d}{ext if k in ('images', 'text', 'html') else '.pdf'}"
         try:
             if k == "images":
                 images_to_pdf(group, dest, dewarp_photos=dewarp_photos)

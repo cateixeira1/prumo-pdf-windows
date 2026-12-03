@@ -34,9 +34,10 @@ def render_page(path: str | Path, page: int, px_width: int, password: str | None
     converter a cada pintura (rolar e dar zoom fica mais leve). None se o arquivo ou a página não abrem.
     """
     import sandbox
+    import vault
     try:
         r = sandbox.render(path, page, px_width, password, name=worker)
-    except (OSError, sandbox.SandboxError):
+    except (OSError, sandbox.SandboxError, vault.VaultError):
         return None
     if r is None:
         return None
@@ -54,16 +55,35 @@ class _ThumbJob(QRunnable):
         self.key, self.path, self.page, self.px, self.disk, self.emitter = key, path, page, px, disk, emitter
 
     def run(self):
+        import vault
+        v = vault.current() if str(self.path).lower().endswith(vault.EXT) else None
+        if v is not None and not v.unlocked:
+            self.emitter.done.emit(self.key, QImage())        # cofre trancado: nada a mostrar
+            return
         img = QImage()
         if self.disk.exists():
-            img.load(str(self.disk))
+            try:
+                data = self.disk.read_bytes()
+                if v is not None:
+                    data = v.open_local(data, "miniaturas")     # miniatura do cofre: cifrada no disco
+                img.loadFromData(data, "PNG")
+            except (OSError, vault.VaultError):
+                img = QImage()
             if not img.isNull():
                 _touch(self.disk)
         if img.isNull():
             img = render_page(self.path, self.page, self.px, worker="thumbs") or QImage()
             if not img.isNull():
                 try:
-                    img.save(str(self.disk), "PNG")
+                    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+                    buf = QByteArray()
+                    dev = QBuffer(buf)
+                    dev.open(QIODevice.WriteOnly)
+                    img.save(dev, "PNG")
+                    data = bytes(buf.data())
+                    if v is not None:
+                        data = v.seal_local(data, "miniaturas")
+                    self.disk.write_bytes(data)
                 except Exception:
                     pass
         self.emitter.done.emit(self.key, img)
@@ -223,11 +243,14 @@ class _AnalysisThread(QThread):
         self.jobs = jobs
 
     def run(self):
+        import vault
         for id, path, sig in self.jobs:
             if self.isInterruptionRequested():
                 return
             try:
                 r = Library.analyze(path)
+            except vault.VaultLocked:
+                return                 # cofre trancado no meio da análise: continua quando destrancar
             except Exception as exc:
                 r = {"error": str(exc), "page_count": None, "status": None, "ocr_pages": [], "text": ""}
             self.result.emit(id, sig, r)
@@ -264,6 +287,8 @@ class LibraryHub(QObject):
     def analyze_pending(self):
         if self._thread is not None:
             self._again = True
+            return
+        if getattr(self.lib, "locked", False):
             return
         jobs = self.lib.pending_analysis()
         if not jobs:

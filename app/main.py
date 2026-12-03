@@ -387,9 +387,14 @@ def run_gui(files: list[str]) -> int:
     i18n.install_hooks()
     i18n.install_qt_translator(app)
     mark("idioma")
+    import vault_ui
+    if not vault_ui.startup_unlock(settings):     # biblioteca com cofre: a senha vem antes de tudo
+        return 0
     w = MainWindow(settings)
     mark("cria janela")
     w.show()
+    from PySide6.QtCore import QTimer as _OfferTimer
+    _OfferTimer.singleShot(1500, lambda: vault_ui.maybe_offer(w))
     import sandbox
     sandbox.prestart("view")      # o leitor isolado sobe em segundo plano, antes do primeiro PDF aberto
     w._instance_server = start_instance_server(w)
