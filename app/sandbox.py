@@ -1,0 +1,510 @@
+"""
+Leitor isolado: tudo que interpreta um PDF ou uma imagem recebida roda num processo separado.
+
+O Prumo (este processo) não abre o PDF no PDFium. Ele lê os bytes do arquivo e os entrega ao leitor
+isolado (sandbox_worker), que devolve só dados simples: páginas desenhadas (bytes crus de pixels), texto,
+números. No Windows o leitor roda num AppContainer sem capacidades, preso num Job Object (winsandbox):
+se um PDF montado para explorar uma falha do PDFium tomar conta do leitor, ele fica sem acesso aos
+arquivos do usuário, à rede e à chave do cofre, e não consegue criar processos.
+
+Há dois leitores: "view" atende a janela (páginas, miniaturas, texto para selecionar) e "batch" atende o
+trabalho em segundo plano (análise dos PDFs novos, conversões). Assim uma análise longa não atrasa a
+rolagem do leitor.
+
+Falha controlada: se o leitor cair, estourar a memória ou passar do tempo, a chamada levanta
+SandboxCrashed ou SandboxTimeout, o processo é encerrado e o próximo pedido abre outro leitor.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+import sandbox_proto as proto
+
+GB = 1024 ** 3
+MB = 1024 ** 2
+MAX_DOC = 1536 * MB                   # maior arquivo entregue ao leitor
+MAX_RESPONSE = 1536 * MB              # maior resposta aceita (uma página enorme desenhada)
+START_TIMEOUT = 45.0                  # o .exe instalado abre o leitor em ~1 s; o primeiro, com antivírus, demora mais
+LEVELS_WINDOWS = ("appcontainer", "low_integrity", "process")
+
+
+class SandboxError(Exception):
+    """O leitor isolado recusou o pedido (arquivo inválido, senha errada etc.)."""
+
+    def __init__(self, message: str, kind: str = "error"):
+        super().__init__(message)
+        self.kind = kind
+
+
+class SandboxCrashed(SandboxError):
+    """O leitor isolado caiu durante o pedido (falha no PDFium, memória esgotada)."""
+
+    def __init__(self, message: str = "O leitor isolado parou durante a leitura deste arquivo."):
+        super().__init__(message, "crashed")
+
+
+class SandboxTimeout(SandboxError):
+    """O pedido passou do tempo e o leitor isolado foi encerrado."""
+
+    def __init__(self, message: str = "A leitura deste arquivo passou do tempo e foi interrompida."):
+        super().__init__(message, "timeout")
+
+
+UNSAFE_MESSAGE = "Este arquivo não pôde ser aberto com segurança."
+MEMORY_MESSAGE = "Memória insuficiente para ler este arquivo."
+TOO_BIG_MESSAGE = "Arquivo grande demais para abrir."
+UNAVAILABLE_MESSAGE = "Não foi possível iniciar o leitor isolado."
+BAD_ANSWER = "resposta inválida do leitor isolado"
+
+
+def worker_argv() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--sandbox-worker"]
+    # Desenvolvimento: o Python de verdade, não o python.exe do ambiente virtual (no Windows ele abre o
+    # Python de verdade como um segundo processo, e o leitor isolado não pode criar processos).
+    exe = getattr(sys, "_base_executable", None) or sys.executable
+    paths = [str(Path(__file__).resolve().parent)] + [p for p in sys.path if p and os.path.isdir(p)]
+    code = f"import sys; sys.path[:0] = {paths!r}; import main; sys.exit(main.main())"
+    return [exe, "-I", "-c", code, "--sandbox-worker"]
+
+
+def read_dirs() -> list[str]:
+    """Pastas que o leitor isolado precisa ler: o programa (e, no desenvolvimento, o Python e as bibliotecas)."""
+    if getattr(sys, "frozen", False):
+        return [str(Path(sys.executable).resolve().parent)]
+    import site
+    dirs = {str(Path(__file__).resolve().parent), sys.base_prefix, sys.prefix}
+    try:
+        dirs.update(site.getsitepackages())
+    except Exception:  # noqa: BLE001
+        pass
+    return sorted(d for d in dirs if os.path.isdir(d))
+
+
+def memory_limit() -> int:
+    """Memória máxima de cada leitor: um quarto da memória do computador, entre 1 GB e 4 GB."""
+    try:
+        import machine
+        total = machine.current().total_ram
+    except Exception:  # noqa: BLE001
+        total = 0
+    if not total:
+        return 2 * GB
+    return int(min(4 * GB, max(1 * GB, total // 4)))
+
+
+class _PosixProcess:
+    """Desenvolvimento fora do Windows: processo comum, só para os mesmos testes rodarem."""
+
+    level = "process"
+
+    def __init__(self, argv):
+        import subprocess
+        r1, w1 = os.pipe()
+        r2, w2 = os.pipe()
+        r3, w3 = os.pipe()
+        self._p = subprocess.Popen(argv + [str(r1), str(w2), "process"], pass_fds=(r1, w2),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=w3,
+                                   close_fds=True)
+        for fd in (r1, w2, w3):
+            os.close(fd)
+        self.pid = self._p.pid
+        self.stdin = open(w1, "wb", buffering=1 << 16)
+        self.stdout = open(r2, "rb", buffering=0)
+        self.stderr = open(r3, "rb", buffering=0)
+
+    def kill(self):
+        try:
+            self._p.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def alive(self):
+        return self._p.poll() is None
+
+    def wait(self, timeout_s=None):
+        try:
+            return self._p.wait(timeout_s)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def close(self):
+        self.kill()
+        for f in (self.stdin, self.stdout, self.stderr):
+            try:
+                f.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.wait(5)
+
+
+class Worker:
+    """Um leitor isolado, iniciado sob demanda e reiniciado depois de uma falha. Um pedido por vez."""
+
+    def __init__(self, name: str, memory: int | None = None):
+        self.name = name
+        self.memory = memory
+        self._lock = threading.RLock()
+        self._proc = None
+        self._levels = list(LEVELS_WINDOWS) if sys.platform == "win32" else ["process"]
+        self.level: str | None = None
+        self.start_errors: list[str] = []
+        self.starts = 0
+        self.crashes = 0
+        self._stderr_tail = bytearray()
+        self._killed_by_timer = False
+
+    # --- processo ---------------------------------------------------------
+
+    def _spawn(self, level: str):
+        argv = worker_argv()
+        if sys.platform == "win32":
+            import winsandbox
+            return winsandbox.spawn(argv, self.memory or memory_limit(), level)
+        return _PosixProcess(argv)
+
+    def _drain(self, proc):
+        def run():
+            try:
+                while True:
+                    chunk = proc.stderr.read(4096)
+                    if not chunk:
+                        return
+                    self._stderr_tail += chunk
+                    del self._stderr_tail[:-16384]
+            except Exception:  # noqa: BLE001
+                return
+        threading.Thread(target=run, name=f"sandbox-{self.name}-stderr", daemon=True).start()
+
+    def _start(self):
+        granted = False
+        while self._levels:
+            level = self._levels[0]
+            try:
+                proc = self._spawn(level)
+            except Exception as exc:  # noqa: BLE001
+                self.start_errors.append(f"{level}: {exc!r}")
+                if level == "appcontainer" and not granted and _grant_own_folder():
+                    granted = True        # tenta de novo, agora com a pasta do programa liberada para leitura
+                    continue
+                self._levels.pop(0)
+                continue
+            self._drain(proc)
+            self._proc = proc
+            try:
+                head, _ = self._roundtrip({"op": "ping"}, [], START_TIMEOUT)
+                if head.get("ok") and head.get("level") == proc.level:
+                    self.level = proc.level
+                    self.starts += 1
+                    return
+                raise SandboxError(BAD_ANSWER, "protocol")
+            except Exception as exc:  # noqa: BLE001
+                tail = bytes(self._stderr_tail[-600:]).decode("utf-8", "replace").strip()
+                self.start_errors.append(f"{level}: {exc!r} {tail}".strip())
+                self._discard()
+                if level == "appcontainer" and not granted and _grant_own_folder():
+                    granted = True        # tenta de novo, agora com a pasta do programa liberada para leitura
+                    continue
+                self._levels.pop(0)
+        err = SandboxError(UNAVAILABLE_MESSAGE, "unavailable")
+        err.detail = " | ".join(self.start_errors[-3:])
+        raise err
+
+    def _discard(self):
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            proc.close()
+
+    def stop(self):
+        with self._lock:
+            self._discard()
+
+    def ensure_started(self) -> str:
+        with self._lock:
+            if self._proc is None or not self._proc.alive():
+                self._discard()
+                self._start()
+            return self.level
+
+    @property
+    def pid(self) -> int | None:
+        return self._proc.pid if self._proc is not None else None
+
+    # --- pedidos ----------------------------------------------------------
+
+    def _roundtrip(self, header: dict, blobs, timeout: float):
+        proc = self._proc
+        self._killed_by_timer = False
+
+        def expire():
+            self._killed_by_timer = True
+            proc.kill()
+        timer = threading.Timer(timeout, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            proto.send(proc.stdin, header, blobs)
+            return proto.recv(proc.stdout, MAX_RESPONSE)
+        except (OSError, EOFError, ValueError, proto.ProtocolError):
+            timed_out = self._killed_by_timer
+            self._discard()
+            self.crashes += 1
+            raise SandboxTimeout() if timed_out else SandboxCrashed()
+        finally:
+            timer.cancel()
+
+    def call(self, op: str, args: dict | None = None, blobs=(), timeout: float = 60.0, doc: Doc | None = None):
+        """Pede `op` ao leitor. Devolve (cabeçalho, blocos). Levanta SandboxError e derivados."""
+        header = {"op": op, "args": args or {}}
+        if doc is not None and doc.key in _unsafe:
+            raise _unsafe[doc.key]()
+        with self._lock:
+            for attempt in (0, 1):
+                if self._proc is None or not self._proc.alive():
+                    self._discard()
+                    self._start()
+                if doc is not None:
+                    header["doc"] = doc.key
+                try:
+                    head, out = self._roundtrip(header, list(blobs), timeout)
+                    if head.get("need_doc") and doc is not None and attempt == 0:
+                        data = doc.data()
+                        lh, _ = self._roundtrip({"op": "load", "args": {"key": doc.key}}, [data], timeout)
+                except (SandboxCrashed, SandboxTimeout) as exc:
+                    if doc is not None:     # o mesmo arquivo não volta a derrubar o leitor nesta sessão
+                        _unsafe[doc.key] = type(exc)
+                    raise
+                if head.get("need_doc") and doc is not None and attempt == 0:
+                    if not lh.get("ok"):
+                        raise SandboxError(MEMORY_MESSAGE if lh.get("error") == "memory" else BAD_ANSWER,
+                                           str(lh.get("error") or "error"))
+                    continue
+                if not head.get("ok"):
+                    kind = str(head.get("error") or "error")
+                    if kind == "memory":
+                        raise SandboxError(MEMORY_MESSAGE, kind)
+                    raise SandboxError(str(head.get("message") or BAD_ANSWER), kind)
+                return head, out
+        raise SandboxError(BAD_ANSWER, "protocol")
+
+
+def _grant_own_folder() -> bool:
+    """
+    Programa fora de Arquivos de Programas (cópia portátil, pasta de testes): libera a pasta do Prumo para
+    leitura pelo AppContainer do leitor. Em Arquivos de Programas a leitura já é liberada pelo Windows.
+    Só na versão montada: no desenvolvimento, as pastas do Python são liberadas à parte (tools/sandbox_grant.py).
+    """
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return False
+    try:
+        import winsandbox
+        for d in read_dirs():
+            winsandbox.grant_read(d)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class Doc:
+    """Um documento para o leitor isolado: a chave identifica a versão; os bytes só saem quando ele pede."""
+
+    def __init__(self, source):
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            self._bytes = bytes(source)
+            self.key = "b:" + hashlib.sha256(self._bytes).hexdigest()
+            self.path = None
+        else:
+            p = Path(source)
+            st = p.stat()
+            self._bytes = None
+            self.path = p
+            self.key = f"f:{os.path.abspath(p)}|{st.st_size}|{st.st_mtime_ns}"
+
+    def data(self) -> bytes:
+        if self._bytes is not None:
+            return self._bytes
+        size = self.path.stat().st_size
+        if size > MAX_DOC:
+            raise SandboxError(TOO_BIG_MESSAGE, "too_big")
+        return self.path.read_bytes()
+
+
+def as_doc(source) -> Doc:
+    return source if isinstance(source, Doc) else Doc(source)
+
+
+_workers: dict[str, Worker] = {}
+_unsafe: dict[str, type] = {}          # documentos que derrubaram o leitor ou passaram do tempo
+
+
+def is_unsafe(source) -> bool:
+    try:
+        return as_doc(source).key in _unsafe
+    except OSError:
+        return False
+_workers_lock = threading.Lock()
+
+
+def worker(name: str = "view") -> Worker:
+    with _workers_lock:
+        w = _workers.get(name)
+        if w is None:
+            w = _workers[name] = Worker(name)
+        return w
+
+
+def shutdown() -> None:
+    with _workers_lock:
+        ws = list(_workers.values())
+    for w in ws:
+        w.stop()
+
+
+def prestart(name: str = "view") -> None:
+    """Abre o leitor em segundo plano, para o primeiro PDF não esperar o processo subir."""
+    def run():
+        try:
+            worker(name).ensure_started()
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=run, name=f"sandbox-{name}-prestart", daemon=True).start()
+
+
+def status() -> dict:
+    out = {}
+    for name, w in list(_workers.items()):
+        out[name] = {"level": w.level, "starts": w.starts, "crashes": w.crashes, "errors": w.start_errors[-3:]}
+    return out
+
+
+import atexit  # noqa: E402
+
+atexit.register(shutdown)
+
+
+# --- Pedidos usados pelo app ----------------------------------------------------
+
+def _num(v, lo=None, hi=None, kind=float):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise SandboxError(BAD_ANSWER, "protocol")
+    v = kind(v)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise SandboxError(BAD_ANSWER, "protocol")
+    return v
+
+
+def _rect(r):
+    if not isinstance(r, list) or len(r) != 4:
+        raise SandboxError(BAD_ANSWER, "protocol")
+    return tuple(_num(x) for x in r)
+
+
+def _str(v) -> str:
+    if not isinstance(v, str):
+        raise SandboxError(BAD_ANSWER, "protocol")
+    return v
+
+
+def render(source, page: int, px_width: int, password: str | None = None, name: str = "view",
+           timeout: float = 60.0):
+    """Página desenhada: (largura, altura, bytes por linha, pixels BGRx). None se a página não existe."""
+    head, blobs = worker(name).call("render", {"page": int(page), "px": int(px_width), "password": password},
+                                    timeout=timeout, doc=as_doc(source))
+    if head.get("missing"):
+        return None
+    w, h, stride = (_num(head.get(k), 1, 200_000, int) for k in ("width", "height", "stride"))
+    if len(blobs) != 1 or stride < w * 4 or len(blobs[0]) != stride * h:
+        raise SandboxError(BAD_ANSWER, "protocol")
+    return w, h, stride, blobs[0]
+
+
+def page_sizes(source, password: str | None = None, name: str = "view") -> list[tuple[float, float]]:
+    head, _ = worker(name).call("page_sizes", {"password": password}, doc=as_doc(source))
+    sizes = head.get("sizes")
+    if not isinstance(sizes, list):
+        raise SandboxError(BAD_ANSWER, "protocol")
+    out = []
+    for s in sizes:
+        if not isinstance(s, list) or len(s) != 2:
+            raise SandboxError(BAD_ANSWER, "protocol")
+        out.append((_num(s[0], 0), _num(s[1], 0)))
+    return out
+
+
+def page_count(source, password: str | None = None, name: str = "batch") -> int:
+    head, _ = worker(name).call("page_count", {"password": password}, doc=as_doc(source))
+    return _num(head.get("count"), 0, 10_000_000, int)
+
+
+def page_texts(source, password: str | None = None, name: str = "batch", timeout: float = 300.0) -> list[str]:
+    head, _ = worker(name).call("texts", {"password": password}, timeout=timeout, doc=as_doc(source))
+    texts = head.get("texts")
+    if not isinstance(texts, list):
+        raise SandboxError(BAD_ANSWER, "protocol")
+    return [_str(t) for t in texts]
+
+
+def analyze(source, with_text: bool = False, name: str = "batch", timeout: float = 600.0) -> dict:
+    head, _ = worker(name).call("analyze", {"with_text": bool(with_text)}, timeout=timeout, doc=as_doc(source))
+    info = head.get("info")
+    if not isinstance(info, dict):
+        raise SandboxError(BAD_ANSWER, "protocol")
+    return info
+
+
+def search(source, query: str, start: int, end: int, password: str | None = None, name: str = "view"):
+    """Ocorrências da busca nas páginas [start, end): ([(página, [retângulos])], alguma página tem texto)."""
+    head, _ = worker(name).call("search", {"password": password, "query": query, "start": int(start),
+                                           "end": int(end)}, doc=as_doc(source))
+    hits = []
+    for h in head.get("hits") or []:
+        if not isinstance(h, list) or len(h) != 2 or not isinstance(h[1], list):
+            raise SandboxError(BAD_ANSWER, "protocol")
+        hits.append((_num(h[0], 0, None, int), [_rect(r) for r in h[1]]))
+    return hits, bool(head.get("any_text"))
+
+
+def text_page(doc: Doc, page: int, password: str | None = None, name: str = "view"):
+    """Texto de uma página com a caixa de cada caractere: (geometria, caixas, texto)."""
+    head, _ = worker(name).call("text_page", {"password": password, "page": int(page)}, doc=doc)
+    geom = head.get("geom")
+    if not isinstance(geom, list) or len(geom) != 8:
+        raise SandboxError(BAD_ANSWER, "protocol")
+    boxes = [None if b is None else _rect(b) for b in head.get("boxes") or []]
+    return [_num(x) for x in geom], boxes, _str(head.get("text", ""))
+
+
+def text_rects(doc: Doc, page: int, a: int, b: int, password: str | None = None, name: str = "view"):
+    head, _ = worker(name).call("text_rects", {"password": password, "page": int(page), "a": int(a), "b": int(b)},
+                                doc=doc)
+    return [_rect(r) for r in head.get("rects") or []]
+
+
+def text_range(doc: Doc, page: int, a: int, b: int, password: str | None = None, name: str = "view") -> str:
+    head, _ = worker(name).call("text_range", {"password": password, "page": int(page), "a": int(a), "b": int(b)},
+                                doc=doc)
+    return _str(head.get("text", ""))
+
+
+def probe(paths_to_read: list[str], dir_to_write: str, host: str = "1.1.1.1", port: int = 443,
+          name: str = "probe") -> dict:
+    """Testes: o leitor tenta ler arquivos do usuário, gravar na pasta dele, usar a rede e criar um processo."""
+    head, _ = worker(name).call("probe", {"read": list(paths_to_read), "write_dir": dir_to_write,
+                                          "host": host, "port": int(port)}, timeout=60)
+    head.pop("ok", None)
+    return head
+
+
+def wait_until(pred, timeout: float = 10.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return pred()

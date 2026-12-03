@@ -71,6 +71,7 @@ class DocMeta:
     added: float | None = field(default_factory=time.time)
     locked: bool = False                       # PDF protegido por senha (precisa da senha para abrir)
     signed: int = 0                            # quantas assinaturas digitais o PDF tem (0: nenhuma)
+    unsafe: bool = False                       # derrubou o leitor isolado ou passou do tempo (1.18.0)
 
     @classmethod
     def from_dict(cls, d: dict) -> "DocMeta | None":
@@ -399,7 +400,44 @@ class Library:
 
     @staticmethod
     def analyze(path: Path) -> dict:
-        """Roda fora da tela principal. Não altera o arquivo."""
+        """Roda fora da tela principal, no leitor isolado. Não altera o arquivo."""
+        import isolation
+        if not isolation.remote():
+            return Library.analyze_local(path)
+        import sandbox
+        try:
+            head, _ = sandbox.worker("batch").call("library_analyze", timeout=600.0, doc=sandbox.Doc(path))
+        except (sandbox.SandboxCrashed, sandbox.SandboxTimeout):
+            return {"error": sandbox.UNSAFE_MESSAGE, "unsafe": True, "page_count": None, "status": None,
+                    "ocr_pages": [], "text": ""}
+        return Library.check_analysis(head.get("result"))
+
+    @staticmethod
+    def check_analysis(r) -> dict:
+        """Confere a resposta do leitor isolado campo a campo (ela não é confiável)."""
+        def bad():
+            raise ValueError("resposta inválida do leitor isolado")
+        if not isinstance(r, dict):
+            bad()
+        out = {}
+        for k, types in (("locked", (bool,)), ("unsafe", (bool,)), ("page_count", (int, type(None))),
+                         ("status", (str, type(None))),
+                         ("text", (str,)), ("signed", (int,)), ("error", (str,))):
+            if k in r:
+                if not isinstance(r[k], types) or (types[0] is int and isinstance(r[k], bool)):
+                    bad()
+                out[k] = r[k]
+        pages = r.get("ocr_pages", [])
+        if not isinstance(pages, list) or not all(isinstance(n, int) and not isinstance(n, bool) for n in pages):
+            bad()
+        out["ocr_pages"] = pages
+        out.setdefault("text", "")
+        out.setdefault("status", None)
+        out.setdefault("page_count", None)
+        return out
+
+    @staticmethod
+    def analyze_local(path: Path) -> dict:
         import core
 
         import pdfops
@@ -439,6 +477,7 @@ class Library:
         self._texts[id] = folded
         meta.signature = sig
         meta.locked = bool(result.get("locked"))
+        meta.unsafe = bool(result.get("unsafe"))
         meta.signed = int(result.get("signed") or 0)
         meta.page_count = result.get("page_count")
         meta.text_status = result.get("status")

@@ -900,6 +900,8 @@ class DocHeader(QWidget):
             bx += paint_badge(p, bx, y, "OCR", T.color("green")) + 4
         if it.meta.locked:
             bx += paint_badge(p, bx, y, "Com senha", T.color("purple")) + 4
+        if getattr(it.meta, "unsafe", False):
+            bx += paint_badge(p, bx, y, "Não abre com segurança", T.color("red")) + 4
         if getattr(it.meta, "signed", 0):
             paint_badge(p, bx, y, "Assinado digitalmente", T.color("blue"))
 

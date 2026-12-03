@@ -25,6 +25,7 @@ import core  # noqa: E402
 import fixtures  # noqa: E402
 import machine  # noqa: E402
 import services  # noqa: E402
+import isolation  # noqa: E402,F401
 
 app = QApplication.instance() or QApplication([])
 
@@ -38,6 +39,19 @@ def old_render(path, page, px):
         pg.close()
         pdf.close()
     return QImage(pil.tobytes(), pil.width, pil.height, pil.width * 3, QImage.Format_RGB888).copy()
+
+
+def local_render(path, page, px):
+    """Desenho dentro do próprio processo (como era até a 1.17), para comparar com o leitor isolado."""
+    with core.PDFIUM_LOCK:
+        pdf = core.open_for_render(str(path))
+        pg = pdf[page]
+        bmp = pg.render(scale=px / pg.get_width(), prefer_bgrx=True)
+        img = QImage(bmp.buffer, bmp.width, bmp.height, bmp.stride, QImage.Format_RGB32).copy()
+        bmp.close()
+        pg.close()
+        pdf.close()
+    return img
 
 
 def timed(fn, n=5):
@@ -55,10 +69,22 @@ def main():
     print(f"memória: leitor {machine.page_cache_bytes(m) // machine.MB} MB, miniaturas {machine.thumb_cache_bytes(m) // machine.MB} MB")
     tmp = Path(tempfile.mkdtemp(prefix="prumo_bench_"))
     scan = fixtures.scanned_pdf(tmp / "scan.pdf", 1)
-    for px in (300, 1800, 3600):
-        a, _ = timed(lambda: old_render(scan, 0, px))
-        b, _ = timed(lambda: services.render_page(scan, 0, px))
-        print(f"desenhar página {px:4d} px: antes {a:6.1f} ms, agora {b:6.1f} ms")
+    digital = fixtures.digital_pdf(tmp / "digital.pdf", 12)
+    import sandbox
+    t = time.perf_counter()
+    level = sandbox.worker("view").ensure_started()
+    print(f"leitor isolado: nível {level}, abriu em {(time.perf_counter() - t) * 1000:.0f} ms"
+          f"{' | ' + ' | '.join(sandbox.worker('view').start_errors) if sandbox.worker('view').start_errors else ''}")
+    for name, pdf in (("escaneada", scan), ("digital", digital)):
+        for px in (300, 1800, 3600):
+            a, _ = timed(lambda: local_render(pdf, 0, px))
+            b, _ = timed(lambda: services.render_page(pdf, 0, px))
+            print(f"desenhar página {name} {px:4d} px: no processo {a:6.1f} ms, no leitor isolado {b:6.1f} ms")
+    a, _ = timed(lambda: core.analyze_local(digital, True), 3)
+    b, _ = timed(lambda: core.analyze_pdf(digital, True), 3)
+    print(f"analisar PDF de 12 páginas: no processo {a:6.1f} ms, no leitor isolado {b:6.1f} ms")
+    a, _ = timed(lambda: old_render(scan, 0, 1800))
+    print(f"desenhar página 1800 px do jeito antigo (RGB888): {a:6.1f} ms")
     target = QImage(1200, 1400, QImage.Format_ARGB32_Premultiplied)
     for name, img in (("antes (RGB888)", old_render(scan, 0, 1800)), ("agora (RGB32)", services.render_page(scan, 0, 1800))):
         p = QPainter(target)

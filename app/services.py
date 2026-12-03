@@ -25,34 +25,23 @@ REVIEW_LOW_RATIO = 0.10
 
 # --- Miniaturas ---------------------------------------------------------------
 
-def render_page(path: str | Path, page: int, px_width: int, password: str | None = None) -> QImage | None:
+def render_page(path: str | Path, page: int, px_width: int, password: str | None = None,
+                worker: str = "view") -> QImage | None:
     """
-    Renderiza uma página (começando em 0) com a largura pedida, em pixels.
+    Renderiza uma página (começando em 0) com a largura pedida, em pixels, no leitor isolado.
 
-    A página sai do PDFium no formato de 4 bytes por pixel (BGRx) que é o mesmo do Qt (Format_RGB32):
-    uma cópia só, e o Qt desenha sem converter a cada pintura (rolar e dar zoom fica mais leve).
+    A página volta no formato de 4 bytes por pixel (BGRx), o mesmo do Qt (Format_RGB32): o Qt desenha sem
+    converter a cada pintura (rolar e dar zoom fica mais leve). None se o arquivo ou a página não abrem.
     """
-    with core.PDFIUM_LOCK:
-        try:
-            pdf = core.open_for_render(str(path), password)
-        except Exception:
-            return None
-        try:
-            if page >= len(pdf):
-                return None
-            pg = pdf[page]
-            try:
-                w = pg.get_width() or 1
-                bmp = pg.render(scale=max(0.05, px_width / w), prefer_bgrx=True)
-                try:
-                    img = QImage(bmp.buffer, bmp.width, bmp.height, bmp.stride, QImage.Format_RGB32).copy()
-                finally:
-                    bmp.close()
-            finally:
-                pg.close()
-        finally:
-            pdf.close()
-    return img
+    import sandbox
+    try:
+        r = sandbox.render(path, page, px_width, password, name=worker)
+    except (OSError, sandbox.SandboxError):
+        return None
+    if r is None:
+        return None
+    w, h, stride, data = r
+    return QImage(data, w, h, stride, QImage.Format_RGB32).copy()
 
 
 class _Emitter(QObject):
@@ -71,7 +60,7 @@ class _ThumbJob(QRunnable):
             if not img.isNull():
                 _touch(self.disk)
         if img.isNull():
-            img = render_page(self.path, self.page, self.px) or QImage()
+            img = render_page(self.path, self.page, self.px, worker="thumbs") or QImage()
             if not img.isNull():
                 try:
                     img.save(str(self.disk), "PNG")

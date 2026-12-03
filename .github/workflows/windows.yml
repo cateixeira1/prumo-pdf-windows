@@ -53,6 +53,9 @@ jobs:
           Copy-Item "tessdata\por.traineddata" "$tessDir\tessdata\" -Force
           $env:Path = "$tessDir;$env:Path"
           & uv pip install --python .venv\Scripts\python.exe pytest pytest-timeout | Out-Null
+          # O leitor isolado (1.18.0) roda num AppContainer, que só lê pastas liberadas para ele. Na versão
+          # instalada, Arquivos de Programas já é legível; aqui, os testes usam o Python solto: libera as pastas dele.
+          & .venv\Scripts\python.exe tools\sandbox_grant.py
           # -v mostra cada teste ao começar; um teste parado por mais de 5 min mostra onde estava e encerra.
           # O resultado é o código de saída do pytest: com "Stop", qualquer linha na saída de erro (um aviso
           # do Qt ao fechar, por exemplo) parava o passo antes do fim e escondia o resto da mensagem.
@@ -85,6 +88,31 @@ jobs:
           if (Test-Path "$work\status.jsonl") { Copy-Item "$work\status.jsonl" "$env:OUT\logs\ocr-frozen-status.jsonl" }
           if (Test-Path "$work\out.pdf") { "OCR no PrumoPDF.exe: OK" }
           else { Write-Output "::error::O OCR do PrumoPDF.exe não gerou o PDF."; exit 1 }
+
+      - name: Leitor isolado no aplicativo instalado
+        # Instala o setup.exe como um usuário faria (Arquivos de Programas) e roda a autoconferência do
+        # programa instalado: o leitor isolado tem de abrir no AppContainer sem nenhuma liberação extra e não
+        # pode ler arquivos do usuário, gravar na pasta dele, usar a rede nem criar processos.
+        id: installed
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 10
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $setup = Get-ChildItem "dist\PrumoPDF_Setup_*.exe" | Select-Object -First 1
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-" -Wait -PassThru
+          "instalador terminou com o código $($p.ExitCode)"
+          $exe = "C:\Program Files\Prumo PDF\PrumoPDF.exe"
+          if (-not (Test-Path $exe)) { Write-Output "::error::O Prumo não foi instalado em $exe."; exit 1 }
+          $report = "$env:OUT\logs\selftest-instalado.json"
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report | Write-Host }
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          if ($p.ExitCode -ne 0 -or -not $r.sandbox.isolated -or $r.sandbox.level -ne "appcontainer") {
+            Write-Output "::error::O leitor isolado do Prumo instalado não está no AppContainer."
+            exit 1
+          }
+          "leitor isolado instalado: $($r.sandbox.level), isolado=$($r.sandbox.isolated)"
 
       - name: Medidas de tamanho e velocidade
         id: measure
@@ -160,6 +188,7 @@ jobs:
           "test=${{ steps.test.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           "screenshots=${{ steps.shots.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           "frozen_ocr=${{ steps.frozen.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
+          "installed_sandbox=${{ steps.installed.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           $setup = Get-ChildItem "dist\PrumoPDF_Setup_*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($setup) {
             & .venv\Scripts\python.exe build\ci_publish.py $setup.FullName "$env:OUT\setup"
@@ -177,7 +206,7 @@ jobs:
       - name: Publicar o instalador na página de versões
         # Só a branch main publica (1.17.0). Rodar o workflow à mão numa branch de trabalho testa e gera o
         # instalador (branch windows-output), mas não troca a versão que os usuários baixam.
-        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && steps.test.outcome == 'success' && steps.frozen.outcome == 'success'
+        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && steps.test.outcome == 'success' && steps.frozen.outcome == 'success' && steps.installed.outcome == 'success'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

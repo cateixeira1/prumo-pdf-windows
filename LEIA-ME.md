@@ -53,7 +53,7 @@ A tela antiga (OCR em lote) continua disponível pelo atalho com `--classico`.
 
 ## 1. Instalar
 
-1. Baixe o **PrumoPDF_Setup_1.17.0.exe**: ele vem pronto, já com o Tesseract, e também fica na página **Releases** deste repositório (“Prumo PDF para Windows (última versão)”).
+1. Baixe o **PrumoPDF_Setup_1.18.0.exe**: ele vem pronto, já com o Tesseract, e também fica na página **Releases** deste repositório (“Prumo PDF para Windows (última versão)”).
 2. Dê dois cliques nele. Como o instalador não tem assinatura digital de empresa, o Windows pode mostrar “O Windows protegeu o computador”. Clique em **Mais informações** e depois em **Executar assim mesmo**.
 3. O instalador coloca o Prumo PDF em Arquivos de Programas e cria os atalhos. O **Tesseract** (o motor de OCR) vai dentro da pasta do Prumo: nenhum outro instalador é executado. Quem instalou uma versão até a 1.15.0 continua com o “Tesseract-OCR” em Programas do Windows; o Prumo não usa mais essa cópia e ela pode ser desinstalada, se nenhum outro programa precisar dela.
 

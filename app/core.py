@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "Prumo PDF"
-APP_VERSION = "1.17.0"
+APP_VERSION = "1.18.0"
 
 # --- Critérios de classificação de página -----------------------------------
 # São heurísticas, não regras exatas. Ficam aqui para serem ajustadas com
@@ -262,21 +262,68 @@ def open_error_message(exc: Exception) -> str:
     return __import__("i18n").trf("Não foi possível abrir o PDF ({}).", exc)
 
 
+def docinfo_to_dict(info: DocInfo) -> dict:
+    return {"pages": [[p.number, p.chars, p.image_coverage, p.invisible_text, p.kind] for p in info.pages],
+            "error": info.error, "texts": info.texts}
+
+
+def docinfo_from_dict(path, d: dict) -> DocInfo:
+    """Resposta do leitor isolado → DocInfo, conferindo cada campo (a resposta não é confiável)."""
+    def bad():
+        raise ValueError("resposta inválida do leitor isolado")
+    if not isinstance(d, dict) or not isinstance(d.get("pages"), list):
+        bad()
+    info = DocInfo(Path(path))
+    for row in d["pages"]:
+        if (not isinstance(row, list) or len(row) != 5 or not isinstance(row[0], int)
+                or not isinstance(row[1], int) or not isinstance(row[2], (int, float))
+                or not isinstance(row[3], bool) or row[4] not in KIND_LABELS):
+            bad()
+        info.pages.append(PageInfo(row[0], row[1], float(row[2]), row[3], row[4]))
+    err = d.get("error")
+    if err is not None and not isinstance(err, str):
+        bad()
+    info.error = err
+    texts = d.get("texts")
+    if texts is not None:
+        if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+            bad()
+        info.texts = texts
+    return info
+
+
 def analyze_pdf(path: str | Path, with_text: bool = False) -> DocInfo:
     """
     Classifica cada página. Não altera o arquivo. Com `with_text`, guarda também o texto de cada página em
     `info.texts` (o mesmo que extract_text devolve), sem ler o PDF de novo.
 
-    O PDFium só atende uma chamada por vez. A trava é solta entre uma página e outra: num PDF grande
-    analisado em segundo plano, o leitor e as miniaturas entram no meio em vez de esperar o documento todo.
+    O trabalho é feito no leitor isolado (sandbox); se ele cair ou passar do tempo, o PDF volta com erro.
     """
+    import isolation
+    if not isolation.remote():
+        return analyze_local(path, with_text, Path(path))
+    import sandbox
+    try:
+        return docinfo_from_dict(path, sandbox.analyze(path, with_text))
+    except (sandbox.SandboxCrashed, sandbox.SandboxTimeout):
+        info = DocInfo(Path(path))
+        info.error = sandbox.UNSAFE_MESSAGE
+        return info
+    except sandbox.SandboxError as exc:
+        info = DocInfo(Path(path))
+        info.error = open_error_message(exc)
+        return info
+
+
+def analyze_local(source, with_text: bool = False, path: Path | None = None) -> DocInfo:
+    """analyze_pdf feito neste processo (dentro do leitor isolado). `source`: caminho ou bytes."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as pdfium_c
 
-    info = DocInfo(Path(path))
+    info = DocInfo(path or Path("documento.pdf"))
     with PDFIUM_LOCK:
         try:
-            pdf = pdfium.PdfDocument(str(path))
+            pdf = pdfium.PdfDocument(source if isinstance(source, (bytes, bytearray)) else str(source))
         except Exception as exc:  # senha, arquivo inválido etc.
             info.error = open_error_message(exc)
             return info
@@ -313,6 +360,10 @@ def analyze_pdf(path: str | Path, with_text: bool = False) -> DocInfo:
 
 
 def page_count(path: str | Path) -> int:
+    import isolation
+    if isolation.remote():
+        import sandbox
+        return sandbox.page_count(path)
     import pypdfium2 as pdfium
 
     with PDFIUM_LOCK:
@@ -325,6 +376,10 @@ def page_count(path: str | Path) -> int:
 
 def extract_text(path: str | Path) -> list[str]:
     """Texto de todas as páginas (digital e OCR), uma string por página."""
+    import isolation
+    if isolation.remote():
+        import sandbox
+        return sandbox.page_texts(path)
     import pypdfium2 as pdfium
 
     out: list[str] = []

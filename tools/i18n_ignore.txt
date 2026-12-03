@@ -81,3 +81,8 @@ Times
 # 1.17.0: formatos da área de transferência do Windows e fluxo de marca da internet (não aparecem na tela)
 application/x-qt-windows-mime;value="{}"
 {}:Zone.Identifier
+# Leitor isolado: mensagem técnica e nomes internos
+resposta inválida do leitor isolado
+import sys; sys.path[:0] = {}; import main; sys.exit(main.main())
+sandbox-{}-prestart
+sandbox-{}-stderr

@@ -71,6 +71,10 @@ def find_all(text: str, query: str) -> list[tuple[int, int]]:
 # --- Texto das páginas e parágrafos ----------------------------------------------
 
 def page_texts(path, password: str | None = None) -> list[str]:
+    import isolation
+    if isolation.remote():
+        import sandbox
+        return sandbox.page_texts(path, password, name="view")
     import pypdfium2 as pdfium
 
     out = []
@@ -217,6 +221,15 @@ class PageGeom:
 
     SCALE = 16.0
 
+    @classmethod
+    def from_values(cls, values) -> "PageGeom":
+        """A conta pronta, vinda do leitor isolado: (a, b, c, d, e, f, largura, altura)."""
+        g = cls.__new__(cls)
+        g.a, g.b, g.c, g.d, g.e, g.f, g.w, g.h = (float(v) for v in values)
+        det = g.a * g.d - g.b * g.c
+        g.det = det if abs(det) > 1e-9 else 1e-9
+        return g
+
     def __init__(self, page):
         import ctypes
 
@@ -257,8 +270,9 @@ class PageGeom:
 class TextLayer:
     """
     Texto da página com a posição de cada caractere, para selecionar com o mouse, copiar,
-    destacar e montar o resumo. Abre o PDF a partir da memória: no Windows, um arquivo aberto
-    não pode ser substituído, e o leitor precisa gravar destaques no mesmo arquivo.
+    destacar e montar o resumo. O PDF é lido no leitor isolado; aqui ficam só o texto e as caixas.
+    Os bytes do arquivo são lidos uma vez ao abrir: no Windows, um arquivo aberto não pode ser
+    substituído, e o leitor precisa gravar destaques no mesmo arquivo.
     """
 
     KEEP = 8
@@ -267,55 +281,34 @@ class TextLayer:
         from collections import OrderedDict
         from pathlib import Path
 
-        import pypdfium2 as pdfium
+        import sandbox
 
-        self._data = Path(path).read_bytes()
-        with core.PDFIUM_LOCK:
-            self.pdf = pdfium.PdfDocument(self._data, password=password)
-            self.count = len(self.pdf)
+        self._doc = sandbox.Doc(Path(path).read_bytes())
+        self._password = password
+        self.count = len(sandbox.page_sizes(self._doc, password))
         self._pages = OrderedDict()
 
     def close(self):
-        with core.PDFIUM_LOCK:
-            for page, tp, *_ in self._pages.values():
-                try:
-                    tp.close()
-                    page.close()
-                except Exception:  # noqa: BLE001
-                    pass
-            self._pages.clear()
-            try:
-                self.pdf.close()
-            except Exception:  # noqa: BLE001
-                pass
+        self._pages.clear()
 
     def _entry(self, i: int):
-        """(página, textpage, geom, caixas na tela, texto) da página i, guardando poucas abertas."""
+        """(-, -, geometria, caixas na tela, texto) da página i, guardando poucas na memória.
+        As duas primeiras posições ficaram vazias: eram a página e o texto do PDFium, que agora estão no leitor isolado."""
         e = self._pages.get(i)
         if e is not None:
             self._pages.move_to_end(i)
             return e
-        with core.PDFIUM_LOCK:
-            page = self.pdf[i]
-            tp = page.get_textpage()
-            geom = PageGeom(page)
-            n = tp.count_chars()
-            boxes = []
-            for k in range(n):
-                try:
-                    box = tp.get_charbox(k)
-                except Exception:  # noqa: BLE001
-                    box = (0, 0, 0, 0)
-                l, b, r, t = box
-                boxes.append(geom.rect_to_view(box) if r > l and t > b else None)
-            text = tp.get_text_range(0, n) if n else ""
-        e = (page, tp, geom, boxes, text)
+        import sandbox
+        if not 0 <= i < self.count:
+            raise IndexError(i)
+        try:
+            values, boxes, text = sandbox.text_page(self._doc, i, self._password)
+            e = (None, None, PageGeom.from_values(values), boxes, text)
+        except sandbox.SandboxError:
+            e = (None, None, PageGeom.from_values((1, 0, 0, 1, 0, 0, 1, 1)), [], "")
         self._pages[i] = e
         while len(self._pages) > self.KEEP:
-            _k, (p, t, *_r) = self._pages.popitem(last=False)
-            with core.PDFIUM_LOCK:
-                t.close()
-                p.close()
+            self._pages.popitem(last=False)
         return e
 
     def char_count(self, i: int) -> int:
@@ -363,24 +356,27 @@ class TextLayer:
 
     def view_rects(self, i: int, a: int, b: int) -> list[tuple[float, float, float, float]]:
         """Retângulos (na tela, em pontos) do trecho [a, b) da página i, um por linha."""
-        _page, tp, geom, *_ = self._entry(i)
+        geom = self.geom(i)
         return [geom.rect_to_view(r) for r in self.pdf_rects(i, a, b)] if b > a else []
 
     def pdf_rects(self, i: int, a: int, b: int) -> list[tuple[float, float, float, float]]:
         """Retângulos (no espaço do PDF) do trecho [a, b), para gravar o destaque."""
         if b <= a:
             return []
-        _page, tp, *_ = self._entry(i)
-        with core.PDFIUM_LOCK:
-            n = tp.count_rects(a, b - a)
-            return [tuple(tp.get_rect(k)) for k in range(n)]
+        import sandbox
+        try:
+            return sandbox.text_rects(self._doc, i, a, b, self._password)
+        except sandbox.SandboxError:
+            return []
 
     def text(self, i: int, a: int, b: int) -> str:
         if b <= a:
             return ""
-        _page, tp, *_ = self._entry(i)
-        with core.PDFIUM_LOCK:
-            return tp.get_text_range(a, b - a) or ""
+        import sandbox
+        try:
+            return sandbox.text_range(self._doc, i, a, b, self._password)
+        except sandbox.SandboxError:
+            return self._entry(i)[4][a:b]
 
     def page_text(self, i: int) -> str:
         """Texto da página inteira; a posição de cada letra é o número do caractere no PDF."""

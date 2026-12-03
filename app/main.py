@@ -4,6 +4,7 @@
     PrumoPDF.exe a.pdf b.pdf      abre a biblioteca e importa os PDFs
     PrumoPDF.exe --classico       abre a tela antiga (OCR em lote, combinar, extrair)
     PrumoPDF.exe --ocr-worker J   uso interno: processo de OCR (sem janela)
+    PrumoPDF.exe --sandbox-worker uso interno: leitor isolado (lê PDFs e imagens sem acesso aos arquivos)
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ def run_worker(job_file: str) -> int:
     import winsys
     job_file = os.path.abspath(job_file)
     winsys.use_safe_cwd()      # o tesseract.exe é procurado também na pasta atual
+    import isolation
+    isolation.LOCAL = True     # o processo de OCR já roda separado da janela e lê o PDF ele mesmo
     import ocr_worker  # não importa Qt: o processo de OCR fica leve
     return ocr_worker.main(job_file)
 
@@ -384,6 +387,8 @@ def run_gui(files: list[str]) -> int:
     w = MainWindow(settings)
     mark("cria janela")
     w.show()
+    import sandbox
+    sandbox.prestart("view")      # o leitor isolado sobe em segundo plano, antes do primeiro PDF aberto
     w._instance_server = start_instance_server(w)
     if os.environ.get("PRUMO_BENCH"):
         # Medida de abertura (usada no CI): desenha a janela uma vez, grava os tempos e sai.
@@ -454,6 +459,47 @@ def run_demo(args: list[str]) -> int:
     return app.exec()
 
 
+def sandbox_check() -> dict:
+    """
+    Autoconferência do leitor isolado: abre o leitor, desenha uma página e confere que, lá dentro, não dá
+    para ler um arquivo do usuário, gravar na pasta dele, usar a rede nem criar um processo.
+    No Windows, a versão montada exige o AppContainer.
+    """
+    import tempfile
+    from pathlib import Path
+
+    import pypdfium2 as pdfium
+
+    import sandbox
+    out: dict = {}
+    try:
+        out["level"] = sandbox.worker("probe").ensure_started()
+        doc = pdfium.PdfDocument.new()
+        doc.new_page(200, 300)
+        import io
+        buf = io.BytesIO()
+        doc.save(buf)
+        doc.close()
+        r = sandbox.render(buf.getvalue(), 0, 100, name="probe")
+        out["render"] = list(r[:3]) if r else None
+        secret = Path(tempfile.mkdtemp(prefix="prumo-conferencia-")) / "segredo.txt"
+        secret.write_text("conferência do isolamento", encoding="utf-8")
+        probe = sandbox.probe([str(secret)], str(Path.home()))
+        out["probe"] = probe
+        secret.unlink()
+        secret.parent.rmdir()
+        blocked = all(v != "ok" for v in probe["read"].values()) and all(
+            probe.get(k) != "ok" for k in ("write", "list", "network", "process"))
+        required = sys.platform == "win32" and getattr(sys, "frozen", False)
+        out["isolated"] = blocked and probe.get("appcontainer") is True
+        out["ok"] = bool(out["render"]) and (out["isolated"] or not required)
+    except Exception as exc:  # noqa: BLE001
+        out["ok"] = False
+        out["error"] = repr(exc)
+    out["status"] = sandbox.status()
+    return out
+
+
 def self_test(report_file: str) -> int:
     """Conferência do pacote, usada pelo script de build: grava um JSON com o resultado."""
     import json
@@ -498,8 +544,10 @@ def self_test(report_file: str) -> int:
         # Na versão montada, as duas proteções do processo têm de ter sido aplicadas (Windows 10 ou mais novo).
         hard_ok = not hard.get("release") or (hard.get("dll_search_restricted") is True
                                               and hard.get("image_load_policy") is True)
+        result["sandbox"] = sandbox_check()
         result["ok"] = (bool(result["tessdata"]) and bool(result["icon"]) and result["heic"] is True and result["dewarp"]
-                        and result["qt_translations"] and min(result["locales"].values()) > 0 and hard_ok)
+                        and result["qt_translations"] and min(result["locales"].values()) > 0 and hard_ok
+                        and result["sandbox"]["ok"])
     except Exception as exc:
         result["ok"] = False
         result["error"] = repr(exc)
@@ -512,6 +560,9 @@ def main() -> int:
     import hardening
     hardening.harden_process()     # antes do Qt: variáveis de teste, plug-ins do Qt, busca de DLLs
     args = sys.argv[1:]
+    if args[:1] == ["--sandbox-worker"]:
+        import sandbox_worker  # leitor isolado: sem Qt, só lê PDFs e imagens a pedido do Prumo
+        return sandbox_worker.main(args[1:])
     if args[:1] == ["--ocr-worker"] and len(args) >= 2:
         return run_worker(args[1])
     if args[:1] == ["--self-test"] and len(args) >= 2:

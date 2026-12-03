@@ -45,6 +45,8 @@ def step_label(label: str) -> str:
     return label.lower() if i18n.current() == "pt" else tr(label)
 
 GAP = 14
+UNSAFE_DETAIL = ("O leitor isolado parou ao ler este arquivo, e o Prumo interrompeu a leitura para proteger o "
+                 "computador. Se o arquivo for substituído por outra versão, ele é conferido de novo.")
 MAX_W = 900            # largura da página com zoom 100%, se a janela couber
 ZOOMS = [0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0]
 SIDEBAR_W = 168
@@ -53,14 +55,9 @@ EDGE = 50              # faixa perto da borda que rola a página enquanto se sel
 
 
 def page_sizes(path, password: str | None = None) -> list[tuple[float, float]]:
-    import pypdfium2 as pdfium
-
-    with core.PDFIUM_LOCK:
-        pdf = pdfium.PdfDocument(str(path), password=password)
-        try:
-            return [tuple(pdf.get_page_size(i)) for i in range(len(pdf))]
-        finally:
-            pdf.close()
+    """Tamanho de cada página, lido no leitor isolado."""
+    import sandbox
+    return sandbox.page_sizes(path, password)
 
 
 def highlight_qcolor(key: str, alpha: int = 255) -> QColor:
@@ -100,6 +97,7 @@ class PageCache(QObject):
     """
 
     ready = Signal(int)
+    unsafe = Signal()          # o arquivo derrubou o leitor isolado: as páginas não vão mais ser desenhadas
     KEEP_MIN = 4       # nunca menos que isso: as páginas visíveis não podem sair (zoom alto)
 
     def __init__(self, path, limit=80, password=None, budget=None):
@@ -113,6 +111,7 @@ class PageCache(QObject):
         self.pending: set[tuple[int, int]] = set()
         self.wanted: dict[tuple[int, int], float] = {}
         self.generation = 0
+        self._unsafe_told = False
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(2)
         self.signals = _Signals()
@@ -144,6 +143,11 @@ class PageCache(QObject):
             return
         self.wanted.pop((page, px), None)
         if img.isNull():
+            if not self._unsafe_told:
+                import sandbox
+                if sandbox.is_unsafe(self.path):     # o leitor isolado caiu com este arquivo
+                    self._unsafe_told = True
+                    self.unsafe.emit()
             return
         old = self.mem.pop((page, px), None)
         if old is not None:
@@ -1812,12 +1816,22 @@ class ReaderScreen(_ReaderBase):
             return
         app.lib.mark_opened(self.item)
         self.add_mode_switch()
+        import sandbox
+        if getattr(self.item.meta, "unsafe", False) or sandbox.is_unsafe(self.item.path):
+            self.content.addWidget(EmptyState("warning", sandbox.UNSAFE_MESSAGE, UNSAFE_DETAIL))
+            self.finish_content()
+            return
         try:
             self.view = PagesView(self, self.item.path, self.password)
         except Exception as exc:  # noqa: BLE001
-            self.content.addWidget(EmptyState("warning", "Não foi possível abrir o PDF", str(exc)))
+            if isinstance(exc, (sandbox.SandboxCrashed, sandbox.SandboxTimeout)):
+                app.lib.update(self.item.id, unsafe=True)
+                self.content.addWidget(EmptyState("warning", sandbox.UNSAFE_MESSAGE, UNSAFE_DETAIL))
+            else:
+                self.content.addWidget(EmptyState("warning", "Não foi possível abrir o PDF", str(exc)))
             self.finish_content()
             return
+        self.view.cache.unsafe.connect(self._unsafe_while_reading)
         self._reopen_text(self.item)
         self._tool_changed()
         self.content.addWidget(self.view)
@@ -1904,28 +1918,25 @@ class ReaderScreen(_ReaderBase):
         if len(reader_text.Folded.fold_query(q)) < 2:
             self.search_bar.set_count("")
             return
-        import pypdfium2 as pdfium
-        with core.PDFIUM_LOCK:
-            pdf = pdfium.PdfDocument(str(self.item.path), password=self.password)
-        state = {"page": 0, "pdf": pdf, "any_text": False}
+        import sandbox
+        state = {"page": 0, "any_text": False}
         total = len(self.view.sizes)
         timer = QTimer(self)
         timer.setInterval(0)
+        path, password = str(self.item.path), self.password
 
         def tick():
             end = min(total, state["page"] + 8)
-            with core.PDFIUM_LOCK:
-                for i in range(state["page"], end):
-                    hits = reader_text.search_page(pdf, i, q)
-                    if hits:
-                        self.view.hits[i] = hits
-                        self.results.extend(hits)
-                    elif not state["any_text"]:
-                        pg = pdf[i]
-                        tp = pg.get_textpage()
-                        state["any_text"] = tp.count_chars() > 0
-                        tp.close()
-                        pg.close()
+            try:
+                found, any_text = sandbox.search(path, q, state["page"], end, password)
+            except (OSError, sandbox.SandboxError):
+                found, any_text = [], False
+                end = total
+            for i, rects in found:
+                hit = reader_text.Hit(i, rects)
+                self.view.hits.setdefault(i, []).append(hit)
+                self.results.append(hit)
+            state["any_text"] = state["any_text"] or any_text
             if self.results and not state["any_text"]:
                 state["any_text"] = True
             state["page"] = end
@@ -1936,8 +1947,6 @@ class ReaderScreen(_ReaderBase):
             if end >= total:
                 timer.stop()
                 self._search_job = None
-                with core.PDFIUM_LOCK:
-                    pdf.close()
                 self._finish_count(state["any_text"])
             else:
                 self.search_bar.set_count(f"{len(self.results)}…")
@@ -1945,6 +1954,11 @@ class ReaderScreen(_ReaderBase):
         timer.timeout.connect(tick)
         self._search_job = timer
         timer.start()
+
+    def _unsafe_while_reading(self):
+        import sandbox
+        self.app.lib.update(self.item_id, unsafe=True)
+        self.app.toast(sandbox.UNSAFE_MESSAGE)
 
     def _finish_count(self, any_text):
         if self.results:

@@ -1,0 +1,249 @@
+"""
+Versão 1.18.0: leitor isolado (etapa 2 do projeto de segurança).
+
+- PDFs e imagens recebidos são lidos num processo separado (sandbox_worker). No Windows ele roda num
+  AppContainer sem capacidades, preso num Job Object: sem acesso aos arquivos do usuário, sem rede, sem
+  criar processos, com memória limitada.
+- O Prumo só recebe dados simples (JSON e pixels), conferidos campo a campo.
+- Se o leitor cair ou passar do tempo, o arquivo fica marcado e a janela continua aberta.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fixtures import digital_pdf, scanned_pdf  # noqa: E402
+
+import sandbox  # noqa: E402
+import sandbox_proto as proto  # noqa: E402
+
+WINDOWS = os.name == "nt"
+
+
+@pytest.fixture(scope="module")
+def pdfs(tmp_path_factory):
+    d = tmp_path_factory.mktemp("leitor")
+    return {"digital": digital_pdf(d / "digital.pdf", pages=4, label="Indenização teste"),
+            "scan": scanned_pdf(d / "scan.pdf", pages=1)}
+
+
+# --- Protocolo ---------------------------------------------------------------------------
+
+def test_protocol_roundtrip_and_rejects_garbage():
+    buf = io.BytesIO()
+    proto.send(buf, {"op": "x", "n": [1, 2]}, [b"abc", bytearray(b"de"), memoryview(b"fgh")])
+    buf.seek(0)
+    head, blobs = proto.recv(buf)
+    assert head == {"op": "x", "n": [1, 2]} and [bytes(b) for b in blobs] == [b"abc", b"de", b"fgh"]
+    with pytest.raises(proto.ProtocolError):
+        proto.recv(io.BytesIO(b"XXXX" + b"\0" * 8))
+    with pytest.raises(proto.ProtocolError):           # cabeçalho gigante: recusado antes de ler
+        proto.recv(io.BytesIO(proto.MAGIC + struct.pack("<II", proto.MAX_HEADER + 1, 0)))
+    with pytest.raises(proto.ProtocolError):           # blocos acima do limite total
+        proto.recv(io.BytesIO(proto.MAGIC + struct.pack("<II", 2, 1) + struct.pack("<Q", 10 ** 12) + b"{}"),
+                   max_total=1000)
+    with pytest.raises(proto.ProtocolError):           # cabeçalho que não é um objeto JSON
+        proto.recv(io.BytesIO(proto.MAGIC + struct.pack("<II", 2, 0) + b"[]"))
+    with pytest.raises(EOFError):
+        proto.recv(io.BytesIO(proto.MAGIC + struct.pack("<II", 10, 0) + b"{}"))
+
+
+def test_protocol_has_no_pickle():
+    for name in ("sandbox_proto.py", "sandbox.py", "sandbox_worker.py"):
+        src = (ROOT / "app" / name).read_text(encoding="utf-8")
+        import re
+        assert not re.search(r"\bimport (pickle|marshal|shelve)\b|\b(pickle|marshal)\.loads?\(", src), name
+
+
+# --- O leitor isolado faz o trabalho ---------------------------------------------------------
+
+def test_reading_goes_through_the_isolated_reader(pdfs):
+    import core
+    import reader_text
+    from library import Library
+    w, h, stride, data = sandbox.render(pdfs["digital"], 0, 600)
+    assert w == 600 and stride >= w * 4 and len(data) == stride * h
+    assert len(sandbox.page_sizes(pdfs["digital"])) == 4
+    info = core.analyze_pdf(pdfs["digital"], with_text=True)
+    assert info.error is None and info.page_count == 4 and "EXCEL" in info.texts[0]
+    assert core.page_count(pdfs["digital"]) == 4 and len(core.extract_text(pdfs["digital"])) == 4
+    assert core.analyze_pdf(pdfs["scan"]).pages[0].needs_ocr
+    hits, any_text = sandbox.search(pdfs["digital"], "indenizacao", 0, 4)
+    assert any_text and hits and hits[0][0] == 0
+    tl = reader_text.TextLayer(pdfs["digital"])
+    assert tl.count == 4 and tl.has_text(0) and tl.text(0, 0, 5) == tl.page_text(0)[:5]
+    assert tl.pdf_rects(0, 0, 5) and tl.word_at(0, *_center(tl, 0)) is not None
+    r = Library.analyze(pdfs["digital"])
+    assert r["page_count"] == 4 and r["status"] == "digital" and r["ocr_pages"] == []
+    assert sandbox.worker("view").pid != os.getpid()
+
+
+def _center(tl, page):
+    box = next(b for b in tl._entry(page)[3] if b)
+    return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+
+
+def test_window_process_does_not_load_pdfium(pdfs, tmp_path):
+    """A janela pede tudo ao leitor isolado: o PDFium nem chega a ser carregado no processo do Prumo."""
+    code = (
+        "import sys; sys.path[:0] = [%r, %r]\n"
+        "import core, reader, reader_text, services\n"
+        "from library import Library\n"
+        "p = %r\n"
+        "core.analyze_pdf(p, True); core.page_count(p); core.extract_text(p); Library.analyze(p)\n"
+        "reader.page_sizes(p); reader_text.TextLayer(p).page_text(0); reader_text.page_texts(p)\n"
+        "import sandbox; sandbox.render(p, 0, 300); sandbox.search(p, 'teste', 0, 2)\n"
+        "print('PDFIUM', 'pypdfium2' in sys.modules, 'pikepdf' in sys.modules)\n"
+    ) % (str(ROOT / "app"), str(ROOT / "tests"), str(pdfs["digital"]))
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=180, env=env)
+    assert "PDFIUM False False" in out.stdout, out.stdout + out.stderr
+
+
+def test_bad_answers_are_refused(pdfs, monkeypatch):
+    import core
+    from library import Library
+    with pytest.raises(ValueError):
+        core.docinfo_from_dict("x.pdf", {"pages": [[1, 2, 0.5, True, "outra coisa"]]})
+    with pytest.raises(ValueError):
+        core.docinfo_from_dict("x.pdf", {"pages": [["1", 2, 0.5, True, "digital"]]})
+    with pytest.raises(ValueError):
+        Library.check_analysis({"page_count": "muitas", "ocr_pages": []})
+    with pytest.raises(ValueError):
+        Library.check_analysis({"ocr_pages": [True]})
+
+    def fake_call(self, op, args=None, blobs=(), timeout=60.0, doc=None):
+        return {"ok": True, "width": 10, "height": 10, "stride": 40}, [b"curto"]
+    monkeypatch.setattr(sandbox.Worker, "call", fake_call)
+    with pytest.raises(sandbox.SandboxError):
+        sandbox.render(pdfs["digital"], 0, 10)
+
+
+# --- Falha controlada ----------------------------------------------------------------------
+
+def test_crash_is_contained_and_the_file_is_remembered(pdfs, tmp_path):
+    w = sandbox.Worker("teste-queda")
+    try:
+        w.ensure_started()
+        first = w.pid
+        victim = digital_pdf(tmp_path / "vitima.pdf", pages=1)
+        with pytest.raises(sandbox.SandboxCrashed):
+            w.call("crash", doc=sandbox.Doc(victim))
+        assert sandbox.is_unsafe(victim)
+        with pytest.raises(sandbox.SandboxCrashed):          # não volta a tentar o mesmo arquivo
+            w.call("page_count", doc=sandbox.Doc(victim))
+        head, _ = w.call("page_count", doc=sandbox.Doc(pdfs["digital"]))   # o próximo pedido abre outro leitor
+        assert head["count"] == 4 and w.pid != first and w.crashes == 1
+    finally:
+        w.stop()
+
+
+def test_timeout_kills_the_reader(tmp_path):
+    w = sandbox.Worker("teste-tempo")
+    try:
+        w.ensure_started()
+        with pytest.raises(sandbox.SandboxTimeout):
+            w.call("crash", {"hang": True}, timeout=3, doc=sandbox.Doc(b"%PDF-1.4 tempo"))
+        assert w.call("ping")[0]["ok"]
+    finally:
+        w.stop()
+
+
+def test_analysis_of_a_crashing_file_is_marked(pdfs, monkeypatch):
+    import core
+    from library import Library
+
+    def boom(self, op, args=None, blobs=(), timeout=60.0, doc=None):
+        raise sandbox.SandboxCrashed()
+    monkeypatch.setattr(sandbox.Worker, "call", boom)
+    r = Library.analyze(pdfs["digital"])
+    assert r["error"] == sandbox.UNSAFE_MESSAGE and r["unsafe"] and r["page_count"] is None
+    assert core.analyze_pdf(pdfs["digital"]).error == sandbox.UNSAFE_MESSAGE
+
+
+def test_render_failure_returns_none(pdfs, monkeypatch):
+    import services
+
+    def boom(self, op, args=None, blobs=(), timeout=60.0, doc=None):
+        raise sandbox.SandboxTimeout()
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(sandbox.Worker, "call", boom)
+    assert services.render_page(pdfs["digital"], 0, 300) is None
+
+
+# --- Isolamento de verdade (Windows) -------------------------------------------------------
+
+@pytest.mark.skipif(not WINDOWS, reason="AppContainer só existe no Windows")
+def test_appcontainer_blocks_files_network_and_processes(tmp_path):
+    secret = Path(tempfile.mkdtemp(prefix="prumo-teste-")) / "segredo.txt"
+    secret.write_text("não pode ser lido", encoding="utf-8")
+    docs = Path.home() / "Documents"
+    docs.mkdir(exist_ok=True)
+    other = docs / "prumo-teste-segredo.txt"
+    other.write_text("também não", encoding="utf-8")
+    w = sandbox.worker("probe")
+    try:
+        level = w.ensure_started()
+        assert level == "appcontainer", w.start_errors
+        r = sandbox.probe([str(secret), str(other), str(tmp_path)], str(Path.home()))
+        assert r["appcontainer"] is True and r["integrity"] == 0x1000, r    # baixa integridade
+        assert all(v != "ok" for v in r["read"].values()), r
+        assert r["write"] != "ok" and r["list"] != "ok", r
+        assert r["network"] != "ok", r
+        assert r["process"] != "ok", r
+        assert r["temp_write"] == "ok", r                  # a pasta temporária do próprio leitor funciona
+    finally:
+        other.unlink()
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Job Object só existe no Windows")
+def test_memory_limit(tmp_path):
+    w = sandbox.Worker("teste-memoria", memory=300 * 1024 * 1024)
+    try:
+        w.ensure_started()
+        assert w.call("alloc", {"mb": 50})[0]["size"] == 50 * 1024 * 1024
+        with pytest.raises(sandbox.SandboxError) as e:
+            w.call("alloc", {"mb": 600})
+        assert e.value.kind in ("memory", "crashed"), e.value.kind
+        assert w.call("ping")[0]["ok"]
+    finally:
+        w.stop()
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows")
+def test_low_integrity_fallback_cannot_write_user_files(tmp_path):
+    """Plano B: sem AppContainer, o leitor roda com baixa integridade e não grava nos arquivos do usuário."""
+    w = sandbox.Worker("teste-planob")
+    w._levels = ["low_integrity"]
+    try:
+        assert w.ensure_started() == "low_integrity", w.start_errors
+        head, _ = w.call("probe", {"read": [], "write_dir": str(tmp_path), "host": "127.0.0.1", "port": 9})
+        assert head["integrity"] == 0x1000 and head["appcontainer"] is False, head
+        assert head["write"] != "ok" and head["process"] != "ok", head
+    finally:
+        w.stop()
+
+
+def test_worker_module_does_not_import_qt():
+    code = ("import sys; sys.path.insert(0, %r); import sandbox_worker, sandbox_proto, isolation, core, reader_text;"
+            "print('QT', any(m.startswith('PySide6') for m in sys.modules))") % str(ROOT / "app")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert "QT False" in out.stdout, out.stdout + out.stderr
+
+
+def test_version():
+    import core
+    assert core.APP_VERSION == "1.18.0"
+    assert '#define AppVersion "1.18.0"' in (ROOT / "build" / "PrumoPDF.iss").read_text(encoding="utf-8")
