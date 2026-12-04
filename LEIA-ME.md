@@ -53,13 +53,15 @@ A tela antiga (OCR em lote) continua disponível pelo atalho com `--classico`.
 
 ## 1. Instalar
 
-1. Baixe o **PrumoPDF_Setup_1.19.0.exe**: ele vem pronto, já com o Tesseract, e também fica na página **Releases** deste repositório (“Prumo PDF para Windows (última versão)”).
-2. Dê dois cliques nele. Como o instalador não tem assinatura digital de empresa, o Windows pode mostrar “O Windows protegeu o computador”. Clique em **Mais informações** e depois em **Executar assim mesmo**.
-3. O instalador coloca o Prumo PDF em Arquivos de Programas e cria os atalhos. O **Tesseract** (o motor de OCR) vai dentro da pasta do Prumo: nenhum outro instalador é executado. Quem instalou uma versão até a 1.15.0 continua com o “Tesseract-OCR” em Programas do Windows; o Prumo não usa mais essa cópia e ela pode ser desinstalada, se nenhum outro programa precisar dela.
+O Prumo PDF é distribuído **só pela Microsoft Store** (desde a versão 1.20.0). Abra a Microsoft Store no Windows, procure **Prumo PDF** (publicado por Color Software) e clique em **Obter**.
 
-Para atualizar, rode o instalador da versão nova por cima: os PDFs e os ajustes continuam onde estão.
+- A Microsoft confere e assina cada versão antes de publicar: o Windows não mostra o aviso “O Windows protegeu o computador”, e um instalador falso com o nome do Prumo não passa por verdadeiro.
+- As **atualizações chegam sozinhas pela Store**, como nos outros aplicativos. O Prumo em si continua sem acessar a internet.
+- O **Tesseract** (o motor de OCR) vai dentro do pacote: nenhum outro instalador é executado.
 
-O instalador é gerado automaticamente no GitHub a cada mudança (Windows de verdade, com os testes automáticos rodando antes). Se um dia precisar gerar no próprio computador, o **GERAR_INSTALADOR.bat** continua funcionando.
+**Quem usava o instalador antigo (PrumoPDF_Setup):** instale o Prumo pela Store e depois desinstale a versão antiga em Configurações › Aplicativos › Aplicativos instalados. Os PDFs ficam na mesma pasta (Documentos › Prumo PDF ou a nuvem escolhida) e não são afetados. A versão da Store avisa quando encontra a antiga, porque ela não recebe mais correções de segurança.
+
+Para quem desenvolve: o GitHub Actions monta e testa o aplicativo a cada mudança e guarda, nos artefatos da execução (pedem login no GitHub), o pacote para enviar à Store (`PrumoPDF_<versão>_Store_sem_assinatura.msix`), um pacote de teste com o certificado dele e o instalador usado nos testes. Nada disso vai para a página Releases. O **GERAR_INSTALADOR.bat** continua gerando um instalador local, só para testes.
 
 Depois disso, o programa funciona sem internet.
 

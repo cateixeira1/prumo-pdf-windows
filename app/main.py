@@ -39,11 +39,7 @@ def run_classic(files: list[str]) -> int:
     from ui_common import C, app_icon, build_style, icon, settings
 
     if sys.platform == "win32":
-        try:  # ícone próprio na barra de tarefas
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Prumo.PrumoPDF")
-        except Exception:
-            pass
+        _set_app_id()
 
     app = QApplication(sys.argv)
     app.setApplicationName(core.APP_NAME)
@@ -168,6 +164,21 @@ def run_classic(files: list[str]) -> int:
     return app.exec()
 
 
+def _set_app_id() -> None:
+    """
+    Ícone próprio na barra de tarefas. No pacote da Store o Windows já dá ao processo a identidade do pacote
+    (família!PrumoPDF); trocar por outra quebra o fixar na barra e no Iniciar.
+    """
+    try:
+        import default_app
+        if default_app.is_packaged():
+            return
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Prumo.PrumoPDF")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _app_setup():
     from PySide6.QtWidgets import QApplication
 
@@ -175,11 +186,7 @@ def _app_setup():
     from ios_theme import T, app_icon
 
     if sys.platform == "win32":
-        try:  # ícone próprio na barra de tarefas
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Prumo.PrumoPDF")
-        except Exception:
-            pass
+        _set_app_id()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(core.APP_NAME)
     app.setWindowIcon(app_icon())
@@ -421,6 +428,7 @@ def run_gui(files: list[str]) -> int:
     if not (message["open"] or message["convert"]):
         from PySide6.QtCore import QTimer as _QTimer
         _QTimer.singleShot(3000, w.offer_default_pdf)
+    _OfferTimer.singleShot(2200, w.warn_old_install)
     return app.exec()
 
 
@@ -465,6 +473,54 @@ def run_demo(args: list[str]) -> int:
             os._exit(0)   # sai mesmo com um diálogo aberto
         QTimer.singleShot(delay, grab)
     return app.exec()
+
+
+# Argon2id(senha "senha de conferencia", sal "prumo-conferencia", 2 passagens, 8 MiB, 1 faixa), conferido com a
+# implementação de referência (argon2-cffi) em 2026-12-04: o OpenSSL do pacote tem de dar o mesmo resultado.
+ARGON2_REFERENCE = "942165c806f6d356e31b1240ab8fa5074b952e600ea8429cc7b89dc1912aa138"
+
+
+def vault_check() -> dict:
+    """
+    Autoconferência do cofre na versão montada: o Argon2id do pacote confere com o valor de referência, e um cofre
+    criado com os parâmetros reais cifra, reabre com a senha e recusa um arquivo alterado.
+    """
+    import shutil
+    import tempfile
+    import time
+    from pathlib import Path
+    out: dict = {"ok": False}
+    work = Path(tempfile.mkdtemp(prefix="prumo-conferencia-cofre-"))
+    try:
+        import vault
+        ref = vault.argon2id("senha de conferencia", b"prumo-conferencia", 8192, 2, 1).hex()
+        out["argon2_reference"] = ref == ARGON2_REFERENCE
+        t0 = time.perf_counter()
+        v, code = vault.Vault.create(work, "senha de conferencia do cofre")
+        out["create_s"] = round(time.perf_counter() - t0, 2)
+        data = os.urandom(3 * 1024 * 1024 + 123)
+        blob = v.seal(data, {"name": "conferencia.pdf"})
+        v.lock()
+        again = vault.Vault.load(work / vault.KEYFILE_NAME)
+        t0 = time.perf_counter()
+        out["unlock"] = again.unlock_password("senha de conferencia do cofre")
+        out["unlock_s"] = round(time.perf_counter() - t0, 2)
+        out["roundtrip"] = again.open(blob) == data
+        bad = bytearray(blob)
+        bad[-40] ^= 1
+        try:
+            again.open(bytes(bad))
+            out["tamper_refused"] = False
+        except vault.VaultError:
+            out["tamper_refused"] = True
+        third = vault.Vault.load(work / vault.KEYFILE_NAME)
+        out["recovery"] = third.unlock_recovery(code)
+        out["ok"] = all(out[k] is True for k in ("argon2_reference", "unlock", "roundtrip", "tamper_refused", "recovery"))
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = repr(exc)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return out
 
 
 def sandbox_check() -> dict:
@@ -595,9 +651,16 @@ def self_test(report_file: str) -> int:
         hard_ok = not hard.get("release") or (hard.get("dll_search_restricted") is True
                                               and hard.get("image_load_policy") is True)
         result["sandbox"] = sandbox_check()
+        result["vault"] = vault_check()
+        import default_app
+        result["packaged"] = default_app.is_packaged()
+        # Ajustes gravados antes pela versão do instalador (HKCU\Software\Prumo\PrumoPDF) têm de continuar
+        # visíveis no pacote da Store: o CI grava este valor antes de abrir o pacote.
+        from PySide6.QtCore import QSettings
+        result["settings_probe"] = QSettings("Prumo", "PrumoPDF").value("ci_settings_probe")
         result["ok"] = (bool(result["tessdata"]) and bool(result["icon"]) and result["heic"] is True and result["dewarp"]
                         and result["qt_translations"] and min(result["locales"].values()) > 0 and hard_ok
-                        and result["sandbox"]["ok"])
+                        and result["sandbox"]["ok"] and result["vault"]["ok"])
     except Exception as exc:
         result["ok"] = False
         result["error"] = repr(exc)

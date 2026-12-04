@@ -2,7 +2,7 @@
 ; Gerado pelo build.ps1. O motor de OCR (Tesseract) vai dentro da pasta do aplicativo ({app}\tesseract).
 
 #define AppName "Prumo PDF"
-#define AppVersion "1.19.0"
+#define AppVersion "1.20.0"
 #define AppExe "PrumoPDF.exe"
 
 [Setup]

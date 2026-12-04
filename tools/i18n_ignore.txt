@@ -95,3 +95,5 @@ a chave de recuperação tem 20 bytes
 chave errada
 cofre-prumo v1 recuperacao
 cofre-prumo v1 {}
+senha de conferencia
+senha de conferencia do cofre

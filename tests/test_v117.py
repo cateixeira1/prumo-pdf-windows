@@ -609,8 +609,8 @@ def test_build_does_not_run_unverified_scripts_and_only_main_publishes():
     assert "| iex" not in build and "Invoke-Expression" not in build
     assert "$uvSha256" in build and "Get-FileHash $uvZip" in build
     wf = (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
-    i = wf.index("Publicar o instalador na página de versões")
-    assert "github.ref == 'refs/heads/main'" in wf[i:i + 600]
+    # 1.20.0: nenhuma montagem publica instalador (distribuição só pela Microsoft Store; ver test_v120)
+    assert "gh release create" not in wf
     audit = (ROOT / ".github" / "workflows" / "auditoria.yml").read_text(encoding="utf-8")
     assert "pip-audit" in audit and "contents: read" in audit
     for f in (ROOT / ".github" / "workflows").glob("*.yml"):

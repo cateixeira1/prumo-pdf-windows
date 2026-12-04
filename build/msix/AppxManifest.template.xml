@@ -7,8 +7,10 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap2="http://schemas.microsoft.com/appx/manifest/uap/windows10/2"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap rescap">
+  IgnorableNamespaces="uap uap2 uap3 rescap">
 
   <Identity Name="@IDENTITY_NAME@" Publisher="@PUBLISHER@" Version="@VERSION@" ProcessorArchitecture="x64" />
 
@@ -38,8 +40,7 @@
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
       </uap:VisualElements>
       <Extensions>
-        <!-- “Abrir com” para .pdf. O item “Converter em PDF com o Prumo” do menu do Explorer
-             (hoje gravado no registro pelo instalador) ainda NÃO está aqui: precisa de outra solução. -->
+        <!-- “Abrir com” para .pdf. -->
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="pdf">
             <uap:SupportedFileTypes>
@@ -47,6 +48,41 @@
             </uap:SupportedFileTypes>
             <uap:DisplayName>Documento PDF (Prumo PDF)</uap:DisplayName>
           </uap:FileTypeAssociation>
+        </uap:Extension>
+        <!-- “Converter em PDF com o Prumo” no menu do Explorador, para os mesmos tipos que o instalador antigo
+             gravava no registro (build/PrumoPDF.iss). Abrir um desses arquivos com o Prumo também converte. -->
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="prumo-converter">
+            <uap:SupportedFileTypes>
+              <uap:FileType>.bmp</uap:FileType>
+              <uap:FileType>.doc</uap:FileType>
+              <uap:FileType>.docx</uap:FileType>
+              <uap:FileType>.gif</uap:FileType>
+              <uap:FileType>.heic</uap:FileType>
+              <uap:FileType>.heif</uap:FileType>
+              <uap:FileType>.htm</uap:FileType>
+              <uap:FileType>.html</uap:FileType>
+              <uap:FileType>.jpeg</uap:FileType>
+              <uap:FileType>.jpg</uap:FileType>
+              <uap:FileType>.odp</uap:FileType>
+              <uap:FileType>.ods</uap:FileType>
+              <uap:FileType>.odt</uap:FileType>
+              <uap:FileType>.png</uap:FileType>
+              <uap:FileType>.ppt</uap:FileType>
+              <uap:FileType>.pptx</uap:FileType>
+              <uap:FileType>.rtf</uap:FileType>
+              <uap:FileType>.tif</uap:FileType>
+              <uap:FileType>.tiff</uap:FileType>
+              <uap:FileType>.txt</uap:FileType>
+              <uap:FileType>.webp</uap:FileType>
+              <uap:FileType>.xls</uap:FileType>
+              <uap:FileType>.xlsx</uap:FileType>
+            </uap:SupportedFileTypes>
+            <uap:DisplayName>Arquivo para converter em PDF (Prumo PDF)</uap:DisplayName>
+            <uap2:SupportedVerbs>
+              <uap3:Verb Id="PrumoConvert" Parameters="--convert &quot;%1&quot;">Converter em PDF com o Prumo</uap3:Verb>
+            </uap2:SupportedVerbs>
+          </uap3:FileTypeAssociation>
         </uap:Extension>
       </Extensions>
     </Application>

@@ -1092,6 +1092,27 @@ class MainWindow(QMainWindow):
             from PySide6.QtGui import QDesktopServices
             QDesktopServices.openUrl(QUrl(default_app.settings_uri()))
 
+    def warn_old_install(self):
+        """
+        Na versão da Store: a cópia instalada antes pelo instalador do site fica parada na versão dela, sem
+        correções de segurança, e continua abrindo PDFs se for a escolhida no Windows. Avisa uma vez por versão.
+        """
+        import default_app
+        if not default_app.should_warn_old_install(self.setting):
+            return
+        import core
+        self.set_setting("old_install_warned", core.APP_VERSION)
+        version = default_app.old_installer_version() or "?"
+        idx = alert(self, "Desinstalar o Prumo antigo?",
+                    trf("A versão {} do Prumo, instalada pelo site, continua neste computador. Ela não recebe "
+                        "atualizações nem correções de segurança. Desinstalar tira só o programa antigo: os PDFs "
+                        "continuam na biblioteca.", version),
+                    [("Agora não", "cancel"), ("Abrir Aplicativos instalados", "default")])
+        if idx == 1:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl("ms-settings:appsfeatures"))
+
     def _cancel_ocr(self):
         idx = alert(self, "Cancelar o OCR?", "O arquivo original não muda.",
                     [("Continuar", "cancel"), ("Cancelar OCR", "destructive")])

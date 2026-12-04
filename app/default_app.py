@@ -16,10 +16,56 @@ STORE_APP_ID = "PrumoPDF"
 
 
 def is_packaged() -> bool:
-    """Rodando como pacote MSIX (Microsoft Store)?"""
-    exe = str(Path(sys.executable).resolve()).lower()
+    """
+    Rodando como pacote MSIX (Microsoft Store)? Pergunta ao Windows se o processo tem identidade de pacote:
+    GetCurrentPackageFullName sem espaço para a resposta devolve ERROR_INSUFFICIENT_BUFFER (122) num processo
+    empacotado e APPMODEL_ERROR_NO_PACKAGE (15700) nos outros.
+    """
     import hardening
-    return "\\windowsapps\\" in exe or bool(hardening.test_env("PRUMO_FORCE_PACKAGED"))
+    if hardening.test_env("PRUMO_FORCE_PACKAGED"):
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        size = wintypes.UINT(0)
+        return ctypes.windll.kernel32.GetCurrentPackageFullName(ctypes.byref(size), None) == 122
+    except Exception:  # noqa: BLE001  (Windows antigo, sem a função)
+        return "\\windowsapps\\" in str(Path(sys.executable).resolve()).lower()
+
+
+# O instalador antigo (Inno Setup, build/PrumoPDF.iss) se registra com esta chave em "Aplicativos instalados".
+OLD_INSTALLER_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1B2C4E-8D3A-4F5B-9C7E-2A1D0E3F4B5C}_is1"
+
+
+def old_installer_version() -> str | None:
+    """Versão do Prumo instalada pelo instalador antigo (fora da Store) neste computador, ou None."""
+    if os.name != "nt":
+        return None
+    import winreg
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, OLD_INSTALLER_KEY, 0, winreg.KEY_READ | view) as key:
+                    try:
+                        return str(winreg.QueryValueEx(key, "DisplayVersion")[0]) or "?"
+                    except OSError:
+                        return "?"
+            except OSError:
+                continue
+    return None
+
+
+def should_warn_old_install(setting) -> bool:
+    """Na versão da Store, avisa (uma vez por versão) se a cópia antiga, que não recebe atualizações, continua aqui."""
+    import hardening
+    if hardening.test_env("PRUMO_NO_PROMPTS") or not is_packaged():
+        return False
+    import core
+    if str(setting("old_install_warned", "")) == core.APP_VERSION:
+        return False
+    return old_installer_version() is not None
 
 
 def default_pdf_exe() -> str | None:

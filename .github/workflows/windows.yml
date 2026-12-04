@@ -1,4 +1,4 @@
-name: Windows - testar e gerar o instalador
+name: Windows - testar e gerar o pacote da Store
 
 on:
   push:
@@ -114,6 +114,64 @@ jobs:
           }
           "leitor isolado instalado: $($r.sandbox.level), isolado=$($r.sandbox.isolated)"
 
+      - name: Pacotes MSIX (teste e Microsoft Store)
+        # 1.20.0: o Prumo é distribuído só pela Microsoft Store. O pacote da Store sai sem assinatura (a Microsoft
+        # assina ao aceitar o envio) e com a identidade reservada no Partner Center. O de teste é igual, com
+        # identidade provisória e assinatura própria, só para instalar e conferir aqui.
+        id: msix
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 20
+        shell: powershell
+        run: |
+          & .\build\msix.ps1 *>&1 | Tee-Object -FilePath "$env:OUT\logs\msix.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\build\msix.ps1 -Store -IdentityName "ColorSoftware.PrumoPDF" `
+            -Publisher "CN=14A65191-FC80-4E0D-8BDB-C2902164E3DC" -PublisherDisplayName "Color Software" `
+            *>&1 | Tee-Object -FilePath "$env:OUT\logs\msix-store.log"
+          exit $LASTEXITCODE
+
+      - name: Autoconferência dentro do pacote MSIX
+        # Instala o pacote de teste e roda a autoconferência com a identidade do pacote: leitor isolado no
+        # AppContainer, cofre (Argon2id do pacote igual ao de referência), Tesseract de dentro do pacote e o
+        # "Converter em PDF com o Prumo" registrado no Explorador.
+        id: packaged
+        if: always() && steps.msix.outcome == 'success'
+        timeout-minutes: 10
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          Import-Certificate -FilePath dist\msix\PrumoPDF_teste.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $msix = (Get-ChildItem dist\msix\*_teste.msix | Select-Object -First 1).FullName
+          Add-AppxPackage -Path $msix
+          $pkg = Get-AppxPackage -Name PrumoPDF.Teste
+          if (-not $pkg) { Write-Output "::error::O pacote de teste não foi instalado."; exit 1 }
+          "instalado em: $($pkg.InstallLocation)"
+          $manifest = (Get-AppxPackageManifest $pkg).OuterXml
+          if ($manifest -notmatch 'Id="PrumoConvert"') { Write-Output "::error::Falta o Converter em PDF no manifesto instalado."; exit 1 }
+          # um ajuste gravado "pela versão antiga", para conferir que o pacote ainda o enxerga
+          & reg.exe add "HKCU\Software\Prumo\PrumoPDF" /v ci_settings_probe /t REG_SZ /d "antes-da-store" /f | Out-Null
+          $report = Join-Path $env:RUNNER_TEMP "selftest_pacote.json"
+          Remove-Item $report -ErrorAction SilentlyContinue
+          Invoke-CommandInDesktopPackage -PackageFamilyName $pkg.PackageFamilyName -AppId PrumoPDF `
+            -Command "$($pkg.InstallLocation)\PrumoPDF.exe" -Args "--self-test `"$report`""
+          $end = (Get-Date).AddSeconds(240)
+          while (-not (Test-Path $report) -and (Get-Date) -lt $end) { Start-Sleep -Seconds 3 }
+          Start-Sleep -Seconds 2
+          if (-not (Test-Path $report)) { Write-Output "::error::O app empacotado não gerou a autoconferência em 240 s."; exit 1 }
+          Copy-Item $report "$env:OUT\logs\selftest-pacote.json"
+          Get-Content $report | Write-Host
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          $fail = @()
+          if (-not $r.ok) { $fail += "autoconferência" }
+          if (-not $r.packaged) { $fail += "identidade do pacote" }
+          if ($r.sandbox.level -ne "appcontainer") { $fail += "leitor fora do AppContainer ($($r.sandbox.level))" }
+          if (-not $r.vault.ok) { $fail += "cofre" }
+          if ("$($r.tesseract)" -notmatch "WindowsApps") { $fail += "Tesseract de fora do pacote" }
+          if ($r.settings_probe -ne "antes-da-store") { Write-Output "::warning::O pacote não vê os ajustes gravados fora dele (HKCU): $($r.settings_probe)" }
+          Remove-AppxPackage -Package $pkg.PackageFullName
+          if ($fail) { Write-Output "::error::App empacotado: $($fail -join ', ')"; exit 1 }
+          "app empacotado: OK (cofre: criar $($r.vault.create_s) s, abrir $($r.vault.unlock_s) s)"
+
       - name: Medidas de tamanho e velocidade
         id: measure
         if: always() && steps.build.outcome == 'success'
@@ -181,7 +239,7 @@ jobs:
           }
           Get-ChildItem "$env:OUT\screenshots"
 
-      - name: Publicar resultados (branch windows-output)
+      - name: Publicar resultados (branch windows-output, sem instalador)
         if: always()
         shell: powershell
         run: |
@@ -190,11 +248,10 @@ jobs:
           "screenshots=${{ steps.shots.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           "frozen_ocr=${{ steps.frozen.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           "installed_sandbox=${{ steps.installed.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
-          $setup = Get-ChildItem "dist\PrumoPDF_Setup_*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($setup) {
-            & .venv\Scripts\python.exe build\ci_publish.py $setup.FullName "$env:OUT\setup"
-            "setup=$($setup.Name)" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
-          }
+          "msix=${{ steps.msix.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
+          "packaged=${{ steps.packaged.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
+          # 1.20.0: nenhum instalador nesta branch (ela é pública). O pacote da Store e o instalador de teste ficam
+          # só nos artefatos desta execução do Actions, que pedem login no GitHub.
           "done=$(Get-Date -Format o)" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           Set-Location $env:OUT
           git init -q -b windows-output
@@ -204,19 +261,17 @@ jobs:
           git commit -qm "CI $env:GITHUB_SHA"
           git push -qf "https://x-access-token:$env:GITHUB_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" windows-output
 
-      - name: Publicar o instalador na página de versões
-        # Só a branch main publica (1.17.0). Rodar o workflow à mão numa branch de trabalho testa e gera o
-        # instalador (branch windows-output), mas não troca a versão que os usuários baixam.
-        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && steps.test.outcome == 'success' && steps.frozen.outcome == 'success' && steps.installed.outcome == 'success'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          setup=$(ls dist/PrumoPDF_Setup_*.exe | head -1)
-          # Na primeira vez ainda não existe versão anterior para apagar.
-          gh release delete ultima-versao -y --cleanup-tag 2>/dev/null || true
-          gh release create ultima-versao "$setup" \
-            --target "$GITHUB_SHA" \
-            --title "Prumo PDF para Windows (última versão)" \
-            --notes "Baixe o $(basename "$setup") e dê dois cliques para instalar. Gerado do commit ${GITHUB_SHA::7}." \
-            --latest
+      - name: Guardar o pacote da Store e o instalador de teste (artefatos, com login)
+        # Distribuição só pela Microsoft Store (1.20.0): nada vai para a página de versões. O .msix sem
+        # assinatura é o que se envia no Partner Center; o setup.exe e o .msix de teste servem só para testar.
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4   # v5.0.0
+        with:
+          name: prumo-pdf-pacotes
+          retention-days: 30
+          path: |
+            dist/msix/*_Store_sem_assinatura.msix
+            dist/msix/*_teste.msix
+            dist/msix/PrumoPDF_teste.cer
+            dist/PrumoPDF_Setup_*.exe
+          if-no-files-found: warn
