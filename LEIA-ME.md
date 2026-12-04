@@ -61,7 +61,7 @@ O Prumo PDF é distribuído **só pela Microsoft Store** (desde a versão 1.20.0
 
 **Quem usava o instalador antigo (PrumoPDF_Setup):** instale o Prumo pela Store e depois desinstale a versão antiga em Configurações › Aplicativos › Aplicativos instalados. Os PDFs ficam na mesma pasta (Documentos › Prumo PDF ou a nuvem escolhida) e não são afetados. A versão da Store avisa quando encontra a antiga, porque ela não recebe mais correções de segurança.
 
-Para quem desenvolve: o GitHub Actions monta e testa o aplicativo a cada mudança e guarda, nos artefatos da execução (pedem login no GitHub), o pacote para enviar à Store (`PrumoPDF_<versão>_Store_sem_assinatura.msix`), um pacote de teste com o certificado dele e o instalador usado nos testes. Nada disso vai para a página Releases. O **GERAR_INSTALADOR.bat** continua gerando um instalador local, só para testes.
+Para quem desenvolve: o GitHub Actions monta e testa o aplicativo a cada mudança e guarda, nos artefatos da execução (pedem login no GitHub), o pacote para enviar à Store (`PrumoPDF_<versão>_Store_sem_assinatura.msix`), um pacote de teste com o certificado dele e o instalador usado nos testes. Nada disso vai para a página Releases. O passo a passo do envio à Store está em `docs/microsoft-store.md`. O **GERAR_INSTALADOR.bat** continua gerando um instalador local, só para testes.
 
 Depois disso, o programa funciona sem internet.
 
