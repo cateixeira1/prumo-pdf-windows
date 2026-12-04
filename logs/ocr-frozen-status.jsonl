@@ -1,0 +1,21 @@
+{"type": "stage", "desc": "Analisando páginas", "total": null, "t": 1796350977.726}
+{"type": "analysis", "pages": [{"page": 1, "kind": "escaneada", "label": "Escaneada", "chars": 0, "coverage": 1.0}], "t": 1796350977.739}
+{"type": "stage", "desc": "OCR das páginas escaneadas (1)", "total": null, "t": 1796350977.739}
+{"type": "stage", "desc": "Scanning contents", "total": 1, "unit": "page", "t": 1796350977.844}
+{"type": "progress", "desc": "Scanning contents", "done": 1.0, "total": 1, "unit": "page", "t": 1796350977.844}
+{"type": "stage", "desc": "OCR", "total": 1, "unit": "page", "t": 1796350977.846}
+{"type": "page_conf", "page": 1, "conf": 95.47368421052632, "words": 38, "low_words": 0, "t": 1796350978.533}
+{"type": "progress", "desc": "OCR", "done": 0.5, "total": 1, "unit": "page", "t": 1796350978.533}
+{"type": "progress", "desc": "OCR", "done": 1.0, "total": 1, "unit": "page", "t": 1796350978.533}
+{"type": "stage", "desc": "Linearizing", "total": 100, "unit": "%", "t": 1796350978.791}
+{"type": "progress", "desc": "Linearizing", "done": 0, "total": 100, "unit": "%", "t": 1796350978.815}
+{"type": "progress", "desc": "Linearizing", "done": 100, "total": 100, "unit": "%", "t": 1796350978.815}
+{"type": "stage", "desc": "Recompressing JPEGs", "total": 0, "unit": "image", "t": 1796350978.825}
+{"type": "stage", "desc": "Deflating JPEGs", "total": 1, "unit": "image", "t": 1796350978.825}
+{"type": "progress", "desc": "Deflating JPEGs", "done": 1.0, "total": 1, "unit": "image", "t": 1796350978.826}
+{"type": "stage", "desc": "JBIG2", "total": 0, "unit": "image", "t": 1796350978.827}
+{"type": "stage", "desc": "Checking output", "total": 100, "unit": "%", "t": 1796350978.846}
+{"type": "progress", "desc": "Checking output", "done": 5, "total": 100, "unit": "%", "t": 1796350978.847}
+{"type": "progress", "desc": "Checking output", "done": 100, "total": 100, "unit": "%", "t": 1796350978.85}
+{"type": "stage", "desc": "Conferindo o resultado", "total": null, "t": 1796350978.852}
+{"type": "done", "status": "ok", "output": "D:\\a\\_temp\\ocr_frozen\\out.pdf", "total_pages": 1, "skipped": [], "ocr_pages": [1], "still_empty": [], "chars_after": {"1": 190}, "elapsed": 1.1, "t": 1796350978.857}
