@@ -342,9 +342,10 @@ _cleaned = False
 
 def _clean_container_temp_once() -> None:
     """
-    Na primeira vez que um leitor abre neste processo (nenhum outro está rodando), apaga o que sobrou de leitores
-    e OCRs anteriores na pasta temporária do AppContainer: se um deles caiu, podia ter deixado uma cópia
-    decifrada de um documento ali.
+    Na primeira vez que um leitor abre neste processo, apaga o que sobrou de leitores e OCRs anteriores na pasta
+    temporária do AppContainer: se um deles caiu, podia ter deixado uma cópia decifrada de um documento ali.
+    A pasta é a mesma para todos os processos do Prumo, então só sai o que é seguro: a pasta de um leitor cujo
+    processo já terminou e, nos demais nomes, o que não muda há mais de 6 horas.
     """
     global _cleaned
     if _cleaned or sys.platform != "win32":
@@ -356,11 +357,63 @@ def _clean_container_temp_once() -> None:
 
         import winsandbox
         temp = Path(winsandbox.container().temp)
+        limit = time.time() - 6 * 3600
         for d in temp.iterdir():
-            if d.name.startswith(("prumo-leitor-", "prumo_job_", "tmp")):
-                shutil.rmtree(d, ignore_errors=True) if d.is_dir() else d.unlink(missing_ok=True)
+            name = d.name
+            if not name.startswith(("prumo-leitor-", "prumo_job_", "tmp")):
+                continue
+            pid = _leitor_pid(name)
+            if pid is not None:
+                if _process_alive(pid):
+                    continue
+            elif _newest_mtime(d) >= limit:
+                continue
+            shutil.rmtree(d, ignore_errors=True) if d.is_dir() else d.unlink(missing_ok=True)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _leitor_pid(name: str) -> int | None:
+    """O PID no nome "prumo-leitor-<pid>-xxxx" (a pasta de um leitor); None para outros nomes."""
+    parts = name.split("-")
+    if len(parts) >= 4 and name.startswith("prumo-leitor-") and parts[2].isdigit():
+        return int(parts[2])
+    return None
+
+
+def _newest_mtime(path: Path) -> float:
+    try:
+        newest = path.stat().st_mtime
+        if path.is_dir():
+            for sub in path.rglob("*"):
+                try:
+                    newest = max(newest, sub.stat().st_mtime)
+                except OSError:
+                    pass
+        return newest
+    except OSError:
+        return time.time()          # na dúvida, conta como recente e não apaga
+
+
+def _process_alive(pid: int) -> bool:
+    """Se o processo existe. Na dúvida (sem permissão para consultar), responde que sim."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ctypes.get_last_error() != 87         # ERROR_INVALID_PARAMETER: não existe processo com esse PID
+    try:
+        code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+            return True
+        return code.value == 259                     # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
 
 
 def _grant_own_folder() -> bool:

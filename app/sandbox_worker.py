@@ -36,7 +36,7 @@ class State:
         self.files: dict[str, str] = {}
         self.open: OrderedDict[tuple, object] = OrderedDict()
         self.textpages: OrderedDict[tuple, tuple] = OrderedDict()
-        self.tmp = tempfile.mkdtemp(prefix="prumo-leitor-")
+        self.tmp = tempfile.mkdtemp(prefix=f"prumo-leitor-{os.getpid()}-")   # o PID diz se o dono ainda está vivo
 
     # --- documentos -----------------------------------------------------------
 

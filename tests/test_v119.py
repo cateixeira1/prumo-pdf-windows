@@ -339,3 +339,34 @@ def test_window_enables_locks_and_unlocks_the_vault(tmp_path, monkeypatch):
 def test_version():
     import core
     assert core.APP_VERSION == "1.19.0"
+
+
+def test_container_temp_cleanup_spares_live_readers():
+    """A limpeza da pasta do AppContainer não pode apagar a pasta de um leitor de outro processo do Prumo."""
+    import sandbox
+    assert sandbox._leitor_pid("prumo-leitor-1234-abcd") == 1234
+    assert sandbox._leitor_pid("prumo-leitor-abcd") is None
+    assert sandbox._leitor_pid("tmp123") is None
+    if sys.platform != "win32":
+        return
+    import subprocess
+    import winsandbox
+    temp = Path(winsandbox.container().temp)
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    live = temp / f"prumo-leitor-{os.getpid()}-teste"
+    gone = temp / f"prumo-leitor-{dead.pid}-teste"
+    recent = temp / "prumo_job_teste_recente"
+    for d in (live, gone, recent):
+        d.mkdir(exist_ok=True)
+        (d / "tmpx.pdf").write_bytes(b"x")
+    old, sandbox._cleaned = sandbox._cleaned, False
+    try:
+        sandbox._clean_container_temp_once()
+        assert live.exists() and recent.exists()
+        assert not gone.exists() or sandbox._process_alive(dead.pid)   # PID reaproveitado: fica, por segurança
+    finally:
+        sandbox._cleaned = old
+        import shutil
+        for d in (live, gone, recent):
+            shutil.rmtree(d, ignore_errors=True)
