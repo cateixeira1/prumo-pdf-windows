@@ -193,18 +193,8 @@ def sign_dialog(app, item):
     stamp = QCheckBox("Mostrar a assinatura na página (carimbo)")
     stamp.setChecked(bool(app.setting("sign_stamp", True)))
     card2.lay.addWidget(stamp)
-    row = QHBoxLayout()
-    page = QComboBox()
-    for k, label in signing.PAGES.items():
-        page.addItem(label, k)
-    page.setCurrentIndex(max(0, page.findData(app.setting("sign_page", "last"))))
-    pos = QComboBox()
-    for k, label in signing.POSITIONS.items():
-        pos.addItem(label, k)
-    pos.setCurrentIndex(max(0, pos.findData(app.setting("sign_position", "bottom_left"))))
-    row.addWidget(page, 1)
-    row.addWidget(pos, 1)
-    card2.lay.addLayout(row)
+    place = _StampPlacer(app, item)
+    card2.lay.addWidget(place.box)
     reason = QLineEdit()
     reason.setPlaceholderText("Motivo (opcional). Ex.: Sou o autor deste documento")
     card2.lay.addWidget(reason)
@@ -235,8 +225,8 @@ def sign_dialog(app, item):
         prumo_note.setVisible(c is not None and c.store == "prumo")
         more.setText("Este certificado está vencido: a assinatura não será aceita como válida."
                      if c is not None and c.expired else "")
-        page.setEnabled(stamp.isChecked())
-        pos.setEnabled(stamp.isChecked())
+        place.box.setVisible(stamp.isChecked() and place.ok)
+        place.set_cert(c)
         ov.focus_widget = pw if is_file else btn
 
     combo.currentIndexChanged.connect(lambda _i: update())
@@ -257,8 +247,8 @@ def sign_dialog(app, item):
     if c is None:
         return None
     app.set_setting("sign_stamp", stamp.isChecked())
-    app.set_setting("sign_page", page.currentData())
-    app.set_setting("sign_position", pos.currentData())
+    if stamp.isChecked() and place.ok and place.page.count > 1 and place.page.index in (0, place.page.count - 1):
+        app.set_setting("sign_page", "first" if place.page.index == 0 else "last")
     level = int(level_combo.currentData() or signing.DEFAULT_LEVEL) if why != "signed" else signing.DEFAULT_LEVEL
     if why != "signed" and fields > 1 and level == 1:
         from app_window import alert
@@ -269,8 +259,19 @@ def sign_dialog(app, item):
                     [("Voltar", "cancel"), ("Assinar no nível 1", "destructive")])
         if idx != 1:
             return sign_dialog(app, item)
-    options = signing.SignOptions(stamp=stamp.isChecked(), page=page.currentData(), position=pos.currentData(),
-                                  reason=reason.text().strip(), level=level)
+    if stamp.isChecked() and place.ok and place.overlaps():
+        from app_window import alert
+        idx = alert(app, "Carimbo em cima de outra assinatura",
+                    "O carimbo vai ficar em cima do carimbo de outra assinatura, e os dois vão ficar difíceis de ler. "
+                    "Depois de assinado, ele não pode mais ser movido.",
+                    [("Voltar", "cancel"), ("Assinar assim mesmo", "destructive")])
+        if idx != 1:
+            return sign_dialog(app, item)
+    options = signing.SignOptions(stamp=stamp.isChecked(), reason=reason.text().strip(), level=level,
+                                  page=place.page.index if place.ok else app.setting("sign_page", "last"),
+                                  position=app.setting("sign_position", "bottom_left"),
+                                  spot=place.spot() if place.ok else None,
+                                  remember=place.remember.isChecked() if place.ok else False)
     out = {}
 
     move = False
@@ -301,6 +302,96 @@ def sign_dialog(app, item):
     if result is not None:
         app.toast(trf("PDF assinado: {}", result.name), "Abrir", lambda: app.read(result))
     return result
+
+
+class _StampPlacer:
+    """Página e posição do carimbo, com a prévia arrastável (stamp_pick.StampPreview)."""
+
+    def __init__(self, app, item):
+        from PySide6.QtWidgets import QSpinBox, QWidget
+
+        from stamp_pick import StampPreview
+        self.app, self.item = app, item
+        self.box = QWidget()
+        lay = QVBoxLayout(self.box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        saved = signing.document_spot(item)
+        self.ok = True
+        try:
+            first = signing.stamp_page(item.path, saved[0] if saved else app.setting("sign_page", "last"))
+        except Exception:  # noqa: BLE001  (PDF que o pikepdf não abre: o carimbo vai para o canto padrão)
+            self.ok = False
+            self.page = None
+            return
+        self.page = first
+        lay.addWidget(Label("Posição do carimbo", 13, 600))
+        row = QHBoxLayout()
+        row.addWidget(Label("Página", 13, 500, wrap=False))
+        self.spin = QSpinBox()
+        self.spin.setRange(1, max(1, first.count))
+        self.spin.setValue(first.index + 1)
+        row.addWidget(self.spin)
+        row.addWidget(Label(trf("de {}", first.count), 13, 400, "secondary", wrap=False))
+        row.addStretch(1)
+        if first.count > 1:
+            row.addWidget(_link_button("Primeira página", lambda: self.spin.setValue(1)))
+            row.addWidget(_link_button("Última página", lambda: self.spin.setValue(first.count)))
+        lay.addLayout(row)
+        self.preview = StampPreview()
+        lay.addWidget(self.preview)
+        lay.addWidget(Label("Arraste o carimbo até o lugar em que ele deve ficar (ou use as setas do teclado). "
+                            "Depois de assinado, ele não pode mais ser movido.", 12, 400, "secondary"))
+        self.warn = Label("O carimbo está em cima de outra assinatura. Arraste para um lugar livre.", 12, 500, "red")
+        lay.addWidget(self.warn)
+        self.remember = QCheckBox("Usar esta posição como padrão neste documento")
+        self.remember.setChecked(saved is not None)
+        lay.addWidget(self.remember)
+        lay.addWidget(Label("As próximas assinaturas deste documento começam nesta página e nesta posição (dá para "
+                            "mudar a página e arrastar de novo). Se já houver um carimbo no lugar, o próximo fica "
+                            "logo acima ou abaixo dele.", 12, 400, "secondary"))
+        self._spot = saved[1] if saved else None
+        self.preview.moved.connect(self._moved)
+        self.spin.valueChanged.connect(lambda v: self._load(v - 1))
+        self._load(first.index, first)
+
+    def _load(self, index: int, page=None):
+        if page is None:
+            _busy(True)
+            try:
+                page = signing.stamp_page(self.item.path, index)
+            except Exception:  # noqa: BLE001
+                return
+            finally:
+                _busy(False)
+        self.page = page
+        # a mesma posição na página nova, afastada dos carimbos que já estão nela
+        spot = signing.suggest_spot(page, self._spot, self.app.setting("sign_position", "bottom_left"))
+        import services
+        image = services.render_page(self.item.path, page.index, int(max(200, self.preview.width()) * 2))
+        self.preview.set_page(page, image, spot)
+        self._moved()
+
+    def _moved(self):
+        self._spot = self.preview.spot
+        self.warn.setVisible(self.overlaps())
+
+    def set_cert(self, cert):
+        if not self.ok:
+            return
+        serial, icp = signing.cert_stamp_facts(cert.der) if cert is not None and cert.der else ("", False)
+        size, lead, lines = signing.stamp_layout(cert.name if cert is not None else "", serial, icp)
+        _title, when, fmt = signing._stamp_texts()
+        import time as _t
+        now = when.replace("{}", _t.strftime(fmt))
+        sample = signing._date_sample()
+        self.preview.set_lines(size, lead, [now if x == sample else x for x in lines])
+
+    def spot(self):
+        return self.preview.spot
+
+    def overlaps(self) -> bool:
+        return self.ok and self.page is not None and signing.spot_overlaps(self.page, self.preview.spot)
 
 
 def settings_section(app, c, SectionTitle, small_button):

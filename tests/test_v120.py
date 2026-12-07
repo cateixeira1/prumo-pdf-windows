@@ -124,4 +124,4 @@ def test_no_public_installer_anymore():
 
 def test_version():
     import core
-    assert core.APP_VERSION == "1.20.0"
+    assert tuple(int(x) for x in core.APP_VERSION.split(".")) >= (1, 20, 0)

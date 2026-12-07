@@ -97,3 +97,5 @@ cofre-prumo v1 recuperacao
 cofre-prumo v1 {}
 senha de conferencia
 senha de conferencia do cofre
+Arial
+Liberation Sans

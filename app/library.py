@@ -72,6 +72,7 @@ class DocMeta:
     added: float | None = field(default_factory=time.time)
     locked: bool = False                       # PDF protegido por senha (precisa da senha para abrir)
     signed: int = 0                            # quantas assinaturas digitais o PDF tem (0: nenhuma)
+    stamp_spot: list | None = None             # [página, x, y] do carimbo da assinatura, padrão deste documento
     unsafe: bool = False                       # derrubou o leitor isolado ou passou do tempo (1.18.0)
 
     @classmethod

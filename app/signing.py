@@ -60,10 +60,17 @@ LEVELS = {
         "invalidar a assinatura. O texto e as páginas continuam travados."),
 }
 DEFAULT_LEVEL = 2
-STAMP_W, STAMP_H = 230, 62
+STAMP_W, STAMP_H = 230, 72
 STAMP_PAD_X, STAMP_PAD_Y = 6, 4          # margem interna do carimbo (pontos)
+STAMP_GAP = 6                            # distância entre carimbos empilhados
 STAMP_TITLE = "Assinado digitalmente por"
 STAMP_SAMPLE_DATE = "em 30/12/2026 23:59:59"
+# Número de série do certificado (hexadecimal, como no visualizador de certificados do Windows e no Adobe)
+STAMP_SERIAL = "Nº de série do certificado: {}"
+# Verificador oficial do ITI. Só entra no carimbo com certificado ICP-Brasil: o VALIDAR não reconhece
+# outros certificados como confiáveis, e a linha levaria o leitor a um resultado "não confiável".
+STAMP_VERIFY = "Verificável em: {}"
+VERIFY_SITE = "validar.iti.gov.br"
 # Data do carimbo em cada idioma (strftime, que é o que o pyHanko usa)
 _STAMP_DATE = {"pt": "%d/%m/%Y %H:%M:%S", "es": "%d/%m/%Y %H:%M:%S", "fr": "%d/%m/%Y %H:%M:%S",
                "en": "%Y-%m-%d %H:%M:%S", "de": "%d.%m.%Y %H:%M:%S", "nb": "%d.%m.%Y %H:%M:%S",
@@ -76,6 +83,48 @@ def _stamp_texts() -> tuple[str, str, str]:
     lang = i18n.doc_language()
     return (i18n.tr_in(lang, STAMP_TITLE), i18n.tr_in(lang, "em {}"),
             _STAMP_DATE.get(lang, "%Y-%m-%d %H:%M:%S"))
+
+
+def serial_hex(serial: int) -> str:
+    """Número de série em hexadecimal, maiúsculo e com número par de algarismos (ex.: 0A3F)."""
+    h = format(int(serial), "X")
+    return h if len(h) % 2 == 0 else "0" + h
+
+
+def _is_icp_brasil(names: list[str]) -> bool:
+    """Certificado da ICP-Brasil: a cadeia da ICP-Brasil põe "ICP-Brasil" na organização (O) do titular e do emissor."""
+    return any("icp-brasil" in (n or "").lower() for n in names)
+
+
+def cert_stamp_facts(der: bytes) -> tuple[str, bool]:
+    """(número de série em hexadecimal, é ICP-Brasil) de um certificado em DER."""
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    try:
+        cert = x509.load_der_x509_certificate(der)
+    except Exception:  # noqa: BLE001
+        return "", False
+    orgs = [str(a.value) for n in (cert.subject, cert.issuer)
+            for a in n.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)]
+    return serial_hex(cert.serial_number), _is_icp_brasil(orgs)
+
+
+def _signer_facts(signer) -> tuple[str, bool]:
+    cert = getattr(signer, "signing_cert", None)
+    if cert is None:
+        return "", False
+    try:
+        return cert_stamp_facts(cert.dump())
+    except Exception:  # noqa: BLE001
+        return "", False
+
+
+def stamp_extra_lines(serial: str, icp: bool) -> tuple[str, str]:
+    """(linha do número de série, linha do verificador) no idioma dos textos gravados no PDF ("" quando não entra)."""
+    import i18n
+    lang = i18n.doc_language()
+    return (i18n.trf_in(lang, STAMP_SERIAL, serial) if serial else "",
+            i18n.trf_in(lang, STAMP_VERIFY, VERIFY_SITE) if icp else "")
 
 
 # --- certificados ----------------------------------------------------------------------
@@ -641,70 +690,202 @@ def _shorten(text: str, size: float, width: float) -> str:
     return text.rstrip() + "..."
 
 
-def stamp_layout(name: str) -> tuple[int, int, list[str]]:
-    """
-    (corpo da letra, entrelinha, linhas) do carimbo: “Assinado digitalmente por”, o nome (em até duas linhas) e
-    a data. Nome longo e em maiúsculas (comum na ICP-Brasil) reduz a letra até caber, sem cortar nem comprimir.
-    O pyHanko só aceita medidas inteiras aqui, por isso os corpos 8, 7 e 6.
-    """
-    name = (name or "").strip().encode("cp1252", errors="replace").decode("cp1252")
+def _date_sample() -> str:
     title, when, fmt = _stamp_texts()
     import time as _t
-    sample = when.replace("{}", _t.strftime(fmt, (2026, 12, 30, 23, 59, 59, 0, 364, 0)))
+    return when.replace("{}", _t.strftime(fmt, (2026, 12, 30, 23, 59, 59, 0, 364, 0)))
+
+
+def stamp_layout(name: str, serial: str = "", icp: bool = False) -> tuple[int, int, list[str]]:
+    """
+    (corpo da letra, entrelinha, linhas) do carimbo: “Assinado digitalmente por”, o nome (em até duas linhas), a
+    data, o número de série do certificado e, com certificado ICP-Brasil, “Verificável em: validar.iti.gov.br”.
+    Nome longo e em maiúsculas (comum na ICP-Brasil) reduz a letra até caber, sem cortar nem comprimir. O número
+    de série nunca é cortado (quebra de linha, se precisar). O pyHanko só aceita medidas inteiras aqui, por isso
+    os corpos 8, 7 e 6. A linha da data é a que vem logo depois do nome (ver sign_file).
+    """
+    name = (name or "").strip().encode("cp1252", errors="replace").decode("cp1252")
+    title = _stamp_texts()[0]
+    sample = _date_sample()
+    serial_line, verify_line = stamp_extra_lines(serial, icp)
     inner_w = STAMP_W - 2 * STAMP_PAD_X
     inner_h = STAMP_H - 2 * STAMP_PAD_Y
+
+    def build(size, body):
+        tail = [sample] + (_wrap_words(serial_line, size, inner_w) if serial_line else [])
+        return [title] + body + tail + ([verify_line] if verify_line else [])
+
     for size, lead in ((8, 10), (7, 9), (6, 8)):
-        lines = [title] + _wrap_words(name, size, inner_w) + [sample]
+        lines = build(size, _wrap_words(name, size, inner_w))
         if len(lines) * lead <= inner_h and all(_text_width(x, size) <= inner_w for x in lines):
             return size, lead, lines
     size, lead = 6, 8
     body = _wrap_words(name, size, inner_w)
-    room = max(1, inner_h // lead - 2)
+    fixed = len(build(size, []))
+    room = max(1, inner_h // lead - fixed)
     if len(body) > room:
         body = body[:room]
         body[-1] = _shorten(body[-1] + " ...", size, inner_w)
-    return size, lead, [title] + [_shorten(x, size, inner_w) for x in body] + [sample]
+    lines = build(size, [_shorten(x, size, inner_w) for x in body])
+    return size, lead, [_shorten(x, size, inner_w) if i <= len(body) else x for i, x in enumerate(lines)]
 
 
-def _stamp_box(path, page_choice: str, position: str, index: int) -> tuple[int, tuple[int, int, int, int]]:
-    """(página, caixa no espaço do PDF) para o carimbo número `index` (0 = primeiro)."""
-    import pikepdf
+def _user_to_display(crop, rotate: int, x: float, y: float) -> tuple[float, float]:
+    """Ponto no espaço do PDF → página como aparece (origem no alto à esquerda). Inverso de _display_to_user."""
+    x0, y0, x1, y1 = crop
+    rot = rotate % 360
+    if rot == 90:
+        return y - y0, x - x0
+    if rot == 180:
+        return x1 - x, y - y0
+    if rot == 270:
+        return y1 - y, x1 - x
+    return x - x0, y1 - y
 
+
+def _open(source):
     import io
 
+    import pikepdf
+    if isinstance(source, (bytes, bytearray)):
+        return pikepdf.open(io.BytesIO(source))
+    import vault
+    return pikepdf.open(io.BytesIO(vault.read_doc(source)))
+
+
+def _page_index(page, n: int) -> int:
+    if page == "first":
+        return 0
+    if page == "last" or page is None:
+        return max(0, n - 1)
+    try:
+        return min(max(0, int(page)), max(0, n - 1))
+    except (TypeError, ValueError):
+        return max(0, n - 1)
+
+
+def _geometry(pdf, index: int):
     import pdfops
-    with pikepdf.open(io.BytesIO(path) if isinstance(path, (bytes, bytearray)) else str(path)) as pdf:
-        n = len(pdf.pages)
-        p = n - 1 if page_choice == "last" else 0
-        page = pdf.pages[p].obj
-        crop = pdfops._box(page, "/CropBox")
-        rot = pdfops._rotation(page)
+    page = pdf.pages[index].obj
+    crop = pdfops._box(page, "/CropBox")
+    rot = pdfops._rotation(page)
     x0, y0, x1, y1 = crop
     w, h = (x1 - x0, y1 - y0) if rot in (0, 180) else (y1 - y0, x1 - x0)
-    step = index * (STAMP_H + 6)
+    return crop, rot, w, h
+
+
+def _sig_rects(pdf, index: int, crop, rot) -> list[tuple[float, float, float, float]]:
+    """Carimbos de assinatura já na página (campos /Sig com área), como aparecem: (x, y, largura, altura)."""
+    out = []
+    for annot in pdf.pages[index].obj.get("/Annots", []) or []:
+        try:
+            ft = annot.get("/FT") or (annot.get("/Parent") or {}).get("/FT")
+            if str(ft) != "/Sig" or "/Rect" not in annot:
+                continue
+            x0, y0, x1, y1 = (float(v) for v in list(annot["/Rect"])[:4])
+            if abs(x1 - x0) < 1 or abs(y1 - y0) < 1:
+                continue
+            a = _user_to_display(crop, rot, x0, y0)
+            b = _user_to_display(crop, rot, x1, y1)
+            out.append((min(a[0], b[0]), min(a[1], b[1]), abs(a[0] - b[0]), abs(a[1] - b[1])))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+@dataclass
+class StampPage:
+    """Página para o carimbo, como aparece na tela (em pontos), e os carimbos que já estão nela."""
+    index: int
+    count: int
+    width: float
+    height: float
+    others: list[tuple[float, float, float, float]]
+
+
+def stamp_page(source, page) -> StampPage:
+    with _open(source) as pdf:
+        n = len(pdf.pages)
+        i = _page_index(page, n)
+        crop, rot, w, h = _geometry(pdf, i)
+        return StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot))
+
+
+def _overlaps(a, b) -> bool:
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+def clamp_spot(pg: StampPage, x: float, y: float) -> tuple[float, float]:
+    """Canto de cima à esquerda do carimbo (em pontos), sem sair da página."""
+    return (min(max(0.0, x), max(0.0, pg.width - STAMP_W)), min(max(0.0, y), max(0.0, pg.height - STAMP_H)))
+
+
+def corner_spot(pg: StampPage, position: str) -> tuple[float, float]:
     if position == "bottom_right":
-        dx, dy = w - 36 - STAMP_W, h - 28 - STAMP_H - step
-    elif position == "top_right":
-        dx, dy = w - 36 - STAMP_W, 28 + step
-    else:
-        dx, dy = 36, h - 28 - STAMP_H - step
+        return pg.width - 36 - STAMP_W, pg.height - 28 - STAMP_H
+    if position == "top_right":
+        return pg.width - 36 - STAMP_W, 28
+    return 36, pg.height - 28 - STAMP_H
+
+
+def suggest_spot(pg: StampPage, spot: tuple[float, float] | None = None,
+                 position: str = "bottom_left") -> tuple[float, float]:
+    """
+    Posição inicial do carimbo (fração da largura e da altura da página): a escolhida (`spot`) ou o canto padrão,
+    afastada dos carimbos que já estão na página (sobe, se estiver na metade de baixo; desce, se na de cima).
+    """
+    x, y = (spot[0] * pg.width, spot[1] * pg.height) if spot else corner_spot(pg, position)
+    x, y = clamp_spot(pg, x, y)
+    step = STAMP_H + STAMP_GAP
+    first = -step if y + STAMP_H / 2 > pg.height / 2 else step
+    for direction in (first, -first):
+        cy = y
+        while 0 <= cy <= max(0.0, pg.height - STAMP_H):
+            if not any(_overlaps((x, cy, STAMP_W, STAMP_H), o) for o in pg.others):
+                return x / pg.width, cy / pg.height
+            cy += direction
+    return x / pg.width, y / pg.height
+
+
+def spot_overlaps(pg: StampPage, spot: tuple[float, float]) -> bool:
+    x, y = clamp_spot(pg, spot[0] * pg.width, spot[1] * pg.height)
+    return any(_overlaps((x, y, STAMP_W, STAMP_H), o) for o in pg.others)
+
+
+def _stamp_box(data, page, spot, position: str) -> tuple[int, tuple[float, float], tuple[int, int, int, int]]:
+    """(página, posição em fração da página, caixa no espaço do PDF) do carimbo."""
+    import pdfops
+    with _open(data) as pdf:
+        n = len(pdf.pages)
+        i = _page_index(page, n)
+        crop, rot, w, h = _geometry(pdf, i)
+        pg = StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot))
+    if spot is None:
+        spot = suggest_spot(pg, None, position)
+    dx, dy = clamp_spot(pg, spot[0] * w, spot[1] * h)
     corners = [pdfops._display_to_user(crop, rot, dx, dy), pdfops._display_to_user(crop, rot, dx + STAMP_W, dy + STAMP_H)]
     xs, ys = [c[0] for c in corners], [c[1] for c in corners]
-    return p, (int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys)))
+    x0, y0 = int(round(min(xs))), int(round(min(ys)))
+    return i, (dx / w, dy / h), (x0, y0, x0 + int(round(max(xs) - min(xs))), y0 + int(round(max(ys) - min(ys))))
 
 
 @dataclass
 class SignOptions:
     stamp: bool = True
-    page: str = "last"
-    position: str = "bottom_left"
+    page: str | int = "last"        # "last", "first" ou o número da página (começando em 0)
+    position: str = "bottom_left"   # canto usado quando não há `spot`
+    spot: tuple[float, float] | None = None   # canto de cima à esquerda do carimbo, em fração da página
+    remember: bool = False          # guardar página e posição como padrão deste documento
     reason: str = ""
     location: str = ""
     level: int = DEFAULT_LEVEL      # DocMDP da primeira assinatura (1, 2 ou 3)
 
 
-def sign_file(src, dest, signer, name: str, options: SignOptions) -> None:
-    """Assina `src` e grava em `dest` (atualização incremental: o conteúdo de antes fica intacto)."""
+def sign_file(src, dest, signer, name: str, options: SignOptions) -> dict:
+    """
+    Assina `src` e grava em `dest` (atualização incremental: o conteúdo de antes fica intacto). Devolve a página e
+    a posição do carimbo ({"page": 0, "spot": (0.06, 0.85)}; sem carimbo, {}).
+    """
     from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
     from pyhanko.pdf_utils.text import TextBoxStyle
     from pyhanko.sign import fields, signers
@@ -735,7 +916,10 @@ def sign_file(src, dest, signer, name: str, options: SignOptions) -> None:
             break
         count += 1
         field_name = f"Assinatura{count + 1}"
-    page, box = _stamp_box(data, options.page, options.position, count) if options.stamp else (0, None)
+    if options.stamp:
+        page, spot, box = _stamp_box(data, options.page, options.spot, options.position)
+    else:
+        page, spot, box = 0, None, None
     # a primeira é de certificação (DocMDP P=1, 2 ou 3, à escolha); as seguintes travam
     # o próprio campo (FieldMDP). Travar todos os campos (/All) faria uma terceira assinatura contar como
     # mudança proibida na segunda.
@@ -750,14 +934,21 @@ def sign_file(src, dest, signer, name: str, options: SignOptions) -> None:
     style = None
     if options.stamp:
         from pyhanko.pdf_utils.layout import AxisAlignment, InnerScaling, Margins, SimpleBoxLayoutRule
-        size, lead, lines = stamp_layout(name)
+        serial, icp = _signer_facts(signer)
+        size, lead, lines = stamp_layout(name, serial, icp)
         _title, when, fmt = _stamp_texts()
-        text = "\n".join([x.replace("%", "%%") for x in lines[:-1]] + [when.replace("%", "%%").replace("{}", "%(ts)s")])
+        sample = _date_sample()
+        stamped = when.replace("%", "%%").replace("{}", "%(ts)s")
+        text = "\n".join(stamped if x == sample else x.replace("%", "%%") for x in lines)
         style = TextStampStyle(
             stamp_text=text,
             timestamp_format=fmt,
             border_width=1,
-            text_box_style=TextBoxStyle(font=SimpleFontEngineFactory("Helvetica", 0.6), font_size=size, leading=lead),
+            # sem a margem padrão de 10 pt da caixa de texto do pyHanko: a margem é só a do carimbo (STAMP_PAD_X)
+            text_box_style=TextBoxStyle(font=SimpleFontEngineFactory("Helvetica", 0.6), font_size=size, leading=lead,
+                                        box_layout_rule=SimpleBoxLayoutRule(
+                                            x_align=AxisAlignment.ALIGN_MIN, y_align=AxisAlignment.ALIGN_MAX,
+                                            margins=Margins.uniform(0))),
             inner_content_layout=SimpleBoxLayoutRule(
                 x_align=AxisAlignment.ALIGN_MIN, y_align=AxisAlignment.ALIGN_MID,
                 margins=Margins(left=STAMP_PAD_X, right=STAMP_PAD_X, top=0, bottom=0),
@@ -769,6 +960,7 @@ def sign_file(src, dest, signer, name: str, options: SignOptions) -> None:
     pdf_signer.sign_pdf(w, output=out, bytes_reserved=24000)
     vault.write_doc(dest, out.getvalue())     # destino .prumo (cofre): cifrado antes de tocar o disco
     _ = fields  # (import usado só para deixar claro de onde vêm os tipos)
+    return {"page": page, "spot": spot} if spot is not None else {}
 
 
 def signed_name(item) -> str:
@@ -787,7 +979,7 @@ def sign_item(lib, item, signer, name: str, options: SignOptions):
     already = signature_count(item.path) > 0
     tmp = lib.temp_path()
     try:
-        sign_file(item.path, tmp, signer, name, options)
+        placed = sign_file(item.path, tmp, signer, name, options)
         if already:
             lib.modify(item, lambda path: shutil.copyfile(tmp, path), keep_review=True)
             result = lib.item(item.id) or item
@@ -800,7 +992,27 @@ def sign_item(lib, item, signer, name: str, options: SignOptions):
     finally:
         Path(tmp).unlink(missing_ok=True)
     lib.update(result.id, signed=signature_count(result.path))
+    if options.stamp:
+        # padrão do documento (página e posição do carimbo): vale para o PDF assinado e para o original
+        default = ([placed["page"], round(placed["spot"][0], 4), round(placed["spot"][1], 4)]
+                   if options.remember and placed else None)
+        for i in {item.id, result.id}:
+            if lib.item(i) is not None:
+                lib.update(i, stamp_spot=default)
     return lib.item(result.id) or result
+
+
+def document_spot(item) -> tuple[int, tuple[float, float]] | None:
+    """Página e posição do carimbo guardadas como padrão deste documento (ou None)."""
+    v = getattr(item.meta, "stamp_spot", None)
+    try:
+        page, fx, fy = v
+        page, fx, fy = int(page), float(fx), float(fy)
+    except (TypeError, ValueError):
+        return None
+    if page < 0 or not (0 <= fx <= 1 and 0 <= fy <= 1):
+        return None
+    return page, (fx, fy)
 
 
 def describe_signatures(path) -> list[dict]:

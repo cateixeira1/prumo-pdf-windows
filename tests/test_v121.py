@@ -1,0 +1,274 @@
+"""
+Versão 1.21.0: carimbo da assinatura com o número de série do certificado e, com certificado ICP-Brasil,
+"Verificável em: validar.iti.gov.br"; página e posição do carimbo escolhidas arrastando, antes de assinar;
+posição padrão por documento.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from fixtures import digital_pdf  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+
+SERIAL = 0x1A2B3C4D5E6F708192A3B4C5D6E7F801
+
+
+def make_pfx(path: Path, name: str, icp: bool, serial: int = SERIAL, password: str = "senha123") -> Path:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.serialization import pkcs12
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME, "BR"),
+                         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "ICP-Brasil" if icp else "Teste"),
+                         x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = dt.datetime.now(dt.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+            .serial_number(serial).not_valid_before(now - dt.timedelta(days=1))
+            .not_valid_after(now + dt.timedelta(days=30)).sign(key, hashes.SHA256()))
+    path.write_bytes(pkcs12.serialize_key_and_certificates(b"t", key, cert, None,
+                                                           serialization.BestAvailableEncryption(password.encode())))
+    return path
+
+
+@pytest.fixture()
+def tmp(monkeypatch):
+    d = Path(tempfile.mkdtemp(prefix="prumo_v121_"))
+    monkeypatch.setenv("PRUMO_CERT_DIR", str(d / "certs"))
+    monkeypatch.setenv("PRUMO_A1_STORE", "file")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def cert(tmp: Path, name="MARIA DE TESTE:12345678909", icp=True, serial=SERIAL):
+    import signing
+    pfx = make_pfx(tmp / f"{abs(hash((name, icp, serial)))}.pfx", name, icp, serial)
+    info = signing.import_a1(pfx, "senha123")
+    return info, signing.file_signer(info, "senha123")
+
+
+def widget_text(path: Path) -> list[tuple[str, tuple[float, ...], bytes]]:
+    """(campo, /Rect, conteúdo da aparência) de cada assinatura com carimbo."""
+    import pikepdf
+    out = []
+    with pikepdf.open(path) as pdf:
+        for page in pdf.pages:
+            for a in page.obj.get("/Annots", []) or []:
+                if str(a.get("/FT")) != "/Sig":
+                    continue
+                rect = tuple(float(v) for v in a["/Rect"])
+                data = b""
+                ap = a.get("/AP")
+                if ap is not None and "/N" in ap:
+                    stack = [ap["/N"]]
+                    while stack:
+                        x = stack.pop()
+                        try:
+                            data += x.read_bytes()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        res = x.get("/Resources") or {}
+                        for v in (res.get("/XObject") or {}).values():
+                            stack.append(v)
+                out.append((str(a.get("/T")), rect, _unescape(data)))
+    return out
+
+
+def _unescape(data: bytes) -> bytes:
+    """Tira os escapes octais das strings do PDF ((validar\\056iti) → (validar.iti))."""
+    import re
+    return re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), data)
+
+
+def test_serial_hex_and_icp_detection(tmp):
+    import signing
+    assert signing.serial_hex(0xABC) == "0ABC"
+    assert signing.serial_hex(SERIAL) == "1A2B3C4D5E6F708192A3B4C5D6E7F801"
+    icp, _ = cert(tmp, icp=True)
+    other, _ = cert(tmp, "JOAO DA SILVA", icp=False, serial=255)
+    assert signing.cert_stamp_facts(icp.der) == ("1A2B3C4D5E6F708192A3B4C5D6E7F801", True)
+    assert signing.cert_stamp_facts(other.der) == ("FF", False)
+
+
+@pytest.mark.parametrize("name", ["ANA", "JOSÉ DA CONCEIÇÃO ANTÔNIO",
+                                  "MARIA APARECIDA DE FÁTIMA SOUZA DOS SANTOS OLIVEIRA LIMA",
+                                  "MARIA APARECIDA DE FÁTIMA SOUZA DOS SANTOS OLIVEIRA LIMA PEREIRA DA COSTA E SILVA"])
+@pytest.mark.parametrize("serial", ["0ABC", "1A2B3C4D5E6F708192A3B4C5D6E7F801", "7F" * 20])
+def test_layout_fits_and_never_cuts_serial(name, serial):
+    import signing
+    inner_w = signing.STAMP_W - 2 * signing.STAMP_PAD_X
+    size, lead, lines = signing.stamp_layout(name, serial, True)
+    assert len(lines) * lead <= signing.STAMP_H - 2 * signing.STAMP_PAD_Y
+    for ln in lines:
+        assert signing._text_width(ln, size) <= inner_w, ln
+    assert serial in "".join(lines).replace(" ", ""), "o número de série aparece inteiro"
+    assert lines[-1] == "Verificável em: validar.iti.gov.br"
+    assert signing._date_sample() in lines
+    _, _, plain = signing.stamp_layout(name, serial, False)
+    assert not any("validar.iti.gov.br" in x for x in plain), "sem ICP-Brasil, sem a linha do VALIDAR"
+
+
+def test_stamp_has_serial_and_verify_line_and_is_valid(tmp):
+    import signing
+    from test_v110 import validate
+    info, signer = cert(tmp)
+    src = digital_pdf(tmp / "a.pdf", 2)
+    out = tmp / "b.pdf"
+    placed = signing.sign_file(src, out, signer, info.name, signing.SignOptions(page=0, spot=(0.25, 0.5)))
+    assert placed["page"] == 0
+    assert placed["spot"] == pytest.approx((0.25, 0.5), abs=1e-6)
+    st = validate(out, info.der)
+    assert st[0].intact and st[0].valid, st[0].pretty_print_details()
+    (_field, rect, ap), = widget_text(out)
+    assert b"validar.iti.gov.br" in ap
+    assert b"1A2B3C4D5E6F708192A3B4C5D6E7F801" in ap
+    pg = signing.stamp_page(out, 0)
+    x, y, w, h = pg.others[0]
+    assert x == pytest.approx(0.25 * pg.width, abs=1)
+    assert y == pytest.approx(0.5 * pg.height, abs=1)
+    assert (w, h) == pytest.approx((signing.STAMP_W, signing.STAMP_H), abs=1)
+
+
+def test_non_icp_certificate_has_no_verify_line(tmp):
+    import signing
+    info, signer = cert(tmp, "JOAO DA SILVA", icp=False, serial=0xBEEF)
+    src = digital_pdf(tmp / "a.pdf", 1)
+    out = tmp / "b.pdf"
+    signing.sign_file(src, out, signer, info.name, signing.SignOptions())
+    (_f, _r, ap), = widget_text(out)
+    assert b"BEEF" in ap
+    assert b"validar.iti.gov.br" not in ap
+
+
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_spot_on_rotated_page_lands_where_chosen(tmp, rotate):
+    import pikepdf
+
+    import signing
+    src = digital_pdf(tmp / f"r{rotate}.pdf", 1)
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.pages[0].obj["/Rotate"] = rotate
+        pdf.save(src)
+    info, signer = cert(tmp)
+    out = tmp / f"r{rotate}-ass.pdf"
+    signing.sign_file(src, out, signer, info.name, signing.SignOptions(page=0, spot=(0.1, 0.2)))
+    pg = signing.stamp_page(out, 0)
+    x, y, w, h = pg.others[0]
+    assert (x / pg.width, y / pg.height) == pytest.approx((0.1, 0.2), abs=0.01)
+    if rotate in (0, 180):
+        assert (w, h) == pytest.approx((signing.STAMP_W, signing.STAMP_H), abs=1)
+
+
+def test_suggest_spot_avoids_existing_stamps_and_clamps(tmp):
+    import signing
+    from test_v110 import validate
+    info, signer = cert(tmp)
+    info2, signer2 = cert(tmp, "JOAO DA SILVA:12345678909", serial=77)
+    src = digital_pdf(tmp / "a.pdf", 1)
+    one = tmp / "one.pdf"
+    signing.sign_file(src, one, signer, info.name, signing.SignOptions(page=0, spot=(0.5, 0.8)))
+    pg = signing.stamp_page(one, 0)
+    assert signing.spot_overlaps(pg, (0.5, 0.8))
+    sx, sy = signing.suggest_spot(pg, (0.5, 0.8))
+    assert sx == pytest.approx(0.5)
+    assert sy < 0.8, "metade de baixo: o próximo sobe"
+    assert not signing.spot_overlaps(pg, (sx, sy))
+    # sem posição escolhida (canto padrão), dois seguidos também não se sobrepõem
+    two = tmp / "two.pdf"
+    signing.sign_file(one, two, signer2, info2.name, signing.SignOptions(page=0, spot=(sx, sy)))
+    pg2 = signing.stamp_page(two, 0)
+    a, b = pg2.others
+    assert not signing._overlaps(a, b)
+    sts = validate(two, info.der)
+    assert sts[0].intact and sts[0].valid and sts[0].docmdp_ok
+    # fora da página volta para dentro
+    assert signing.clamp_spot(pg, -50, 99999) == (0.0, pg.height - signing.STAMP_H)
+
+
+def test_default_spot_per_document_follows_signed_copy(tmp):
+    import signing
+    from library import Library
+    lib = Library(tmp / "Biblioteca", local_dir=tmp / "local")
+    digital_pdf(lib.root / "Contrato.pdf", 3)
+    lib.reload()
+    item = lib.items[0]
+    assert signing.document_spot(item) is None
+    info, signer = cert(tmp)
+    signed = signing.sign_item(lib, item, signer, info.name,
+                               signing.SignOptions(page=1, spot=(0.6, 0.1), remember=True))
+    assert signing.document_spot(lib.item(signed.id)) == (1, pytest.approx((0.6, 0.1)))
+    assert signing.document_spot(lib.item(item.id)) == (1, pytest.approx((0.6, 0.1)))
+    # guardado no library.json (continua depois de reabrir a biblioteca)
+    lib2 = Library(tmp / "Biblioteca", local_dir=tmp / "local")
+    assert signing.document_spot(lib2.item(signed.id)) == (1, pytest.approx((0.6, 0.1)))
+    # a próxima assinatura, sem marcar a caixa, tira o padrão
+    info2, signer2 = cert(tmp, "JOAO DA SILVA:12345678909", serial=99)
+    signing.sign_item(lib, lib.item(signed.id), signer2, info2.name, signing.SignOptions(page=2, spot=(0.1, 0.1)))
+    assert signing.document_spot(lib.item(signed.id)) is None
+
+
+def test_placer_drag_moves_stamp_and_shows_serial(tmp):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    import i18n
+    import sign_ui
+    import signing
+    from library import Library
+    i18n.set_language("pt")
+    lib = Library(tmp / "Biblioteca", local_dir=tmp / "local")
+    digital_pdf(lib.root / "Doc.pdf", 2)
+    lib.reload()
+    item = lib.items[0]
+    info, _ = cert(tmp)
+
+    class FakeApp:
+        def setting(self, _k, default=None):
+            return default
+
+    place = sign_ui._StampPlacer(FakeApp(), item)
+    assert place.ok
+    assert place.page.index == 1, "sem padrão: última página"
+    place.box.resize(480, 600)
+    place.box.show()
+    QTest.qWait(50)
+    place.set_cert(info)
+    assert any("1A2B3C4D5E6F708192A3B4C5D6E7F801" in x.replace(" ", "") or "1A2B3C4D" in x
+               for x in place.preview.lines)
+    assert place.preview.lines[-1] == "Verificável em: validar.iti.gov.br"
+    before = place.spot()
+    st = place.preview.stamp_rect()
+    start = st.center().toPoint()
+    QTest.mousePress(place.preview, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.mouseMove(place.preview, start - QPoint(40, 60))
+    QTest.mouseRelease(place.preview, Qt.LeftButton, Qt.NoModifier, start - QPoint(40, 60))
+    after = place.spot()
+    assert after[0] < before[0] and after[1] < before[1]
+    place.preview.setFocus()
+    QTest.keyClick(place.preview, Qt.Key_Right)
+    assert place.spot()[0] == pytest.approx(after[0] + 0.01, abs=1e-6)
+    # trocar de página mantém a posição
+    place.spin.setValue(1)
+    assert place.page.index == 0
+    assert place.spot()[0] == pytest.approx(after[0] + 0.01, abs=1e-6)
+    assert not place.overlaps()
+    assert signing.STAMP_H > 0
+    place.box.close()
