@@ -48,6 +48,7 @@
  "A pasta e os {} PDFs dentro dela vão para a Lixeira do Windows.": "Der Ordner und die {} PDFs darin kommen in den Windows-Papierkorb.",
  "A pasta está vazia.": "Der Ordner ist leer.",
  "A primeira assinatura deste PDF não permite mais nenhuma mudança, nem novas assinaturas.": "Die erste Signatur dieses PDFs erlaubt keine Änderungen und keine neuen Signaturen mehr.",
+ "A página do PDF não pôde ser lida para posicionar o carimbo.": "Die PDF-Seite konnte zum Platzieren des Stempels nicht gelesen werden.",
  "A página parece estar em branco.": "Die Seite scheint leer zu sein.",
  "A saída não pode ser o próprio arquivo de origem.": "Die Ausgabe darf nicht die Quelldatei selbst sein.",
  "A senha atual não confere.": "Das aktuelle Passwort stimmt nicht.",

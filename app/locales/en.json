@@ -48,6 +48,7 @@
  "A pasta e os {} PDFs dentro dela vão para a Lixeira do Windows.": "The folder and the {} PDFs inside it go to the Windows Recycle Bin.",
  "A pasta está vazia.": "The folder is empty.",
  "A primeira assinatura deste PDF não permite mais nenhuma mudança, nem novas assinaturas.": "The first signature on this PDF doesn’t allow any more changes or new signatures.",
+ "A página do PDF não pôde ser lida para posicionar o carimbo.": "The PDF page could not be read to place the stamp.",
  "A página parece estar em branco.": "The page seems to be blank.",
  "A saída não pode ser o próprio arquivo de origem.": "The output can’t be the source file itself.",
  "A senha atual não confere.": "The current password does not match.",

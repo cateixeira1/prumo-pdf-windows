@@ -804,11 +804,51 @@ class StampPage:
 
 
 def stamp_page(source, page) -> StampPage:
-    with _open(source) as pdf:
+    """
+    Página do carimbo (tamanho como aparece e carimbos que já estão nela). Um arquivo é lido no leitor isolado
+    (como as outras leituras da tela de assinar), e a resposta é conferida aqui, porque não é confiável.
+    """
+    if isinstance(source, (bytes, bytearray)):
+        with _open(source) as pdf:
+            n = len(pdf.pages)
+            i = _page_index(page, n)
+            crop, rot, w, h = _geometry(pdf, i)
+            return StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot))
+    return _checked_page(_stamp_page_raw(source, page))
+
+
+@isolated(inputs=("path",), worker="view")
+def _stamp_page_raw(path, page: str | int) -> StampPage:
+    import pikepdf
+    with pikepdf.open(str(path)) as pdf:
         n = len(pdf.pages)
         i = _page_index(page, n)
         crop, rot, w, h = _geometry(pdf, i)
-        return StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot))
+        return StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot)[:MAX_STAMPS_ON_PAGE])
+
+
+MAX_STAMPS_ON_PAGE = 500
+MAX_PAGE_SIDE = 200_000.0     # pontos (14 400 é o limite do PDF; com /UserUnit pode passar disso)
+
+
+def _checked_page(pg: StampPage) -> StampPage:
+    """Confere os números que voltam do leitor isolado (tipos já conferidos pelo typed_json)."""
+    import math
+
+    def num(v, lo, hi):
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or not lo <= v <= hi:
+            raise UserError("A página do PDF não pôde ser lida para posicionar o carimbo.")
+        return float(v)
+    if not 1 <= pg.count <= 10_000_000 or not 0 <= pg.index < pg.count:
+        raise UserError("A página do PDF não pôde ser lida para posicionar o carimbo.")
+    w, h = num(pg.width, 1, MAX_PAGE_SIDE), num(pg.height, 1, MAX_PAGE_SIDE)
+    others = []
+    for r in pg.others[:MAX_STAMPS_ON_PAGE]:
+        if len(r) != 4:
+            raise UserError("A página do PDF não pôde ser lida para posicionar o carimbo.")
+        x, y = num(r[0], -MAX_PAGE_SIDE, MAX_PAGE_SIDE), num(r[1], -MAX_PAGE_SIDE, MAX_PAGE_SIDE)
+        others.append((x, y, num(r[2], 0, MAX_PAGE_SIDE), num(r[3], 0, MAX_PAGE_SIDE)))
+    return StampPage(pg.index, pg.count, w, h, others)
 
 
 def _overlaps(a, b) -> bool:

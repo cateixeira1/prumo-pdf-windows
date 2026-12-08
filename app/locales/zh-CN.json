@@ -48,6 +48,7 @@
  "A pasta e os {} PDFs dentro dela vão para a Lixeira do Windows.": "文件夹及其中的 {} 个 PDF 将移到 Windows 回收站。",
  "A pasta está vazia.": "文件夹为空。",
  "A primeira assinatura deste PDF não permite mais nenhuma mudança, nem novas assinaturas.": "此 PDF 的第一个签名不再允许任何更改或新签名。",
+ "A página do PDF não pôde ser lida para posicionar o carimbo.": "无法读取 PDF 页面以放置印章。",
  "A página parece estar em branco.": "该页似乎是空白页。",
  "A saída não pode ser o próprio arquivo de origem.": "输出文件不能是源文件本身。",
  "A senha atual não confere.": "当前密码不正确。",

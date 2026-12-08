@@ -48,6 +48,7 @@
  "A pasta e os {} PDFs dentro dela vão para a Lixeira do Windows.": "Kansio ja sen sisältämät {} PDF:ää siirtyvät Windowsin roskakoriin.",
  "A pasta está vazia.": "Kansio on tyhjä.",
  "A primeira assinatura deste PDF não permite mais nenhuma mudança, nem novas assinaturas.": "Tämän PDF:n ensimmäinen allekirjoitus ei salli enää muutoksia eikä uusia allekirjoituksia.",
+ "A página do PDF não pôde ser lida para posicionar o carimbo.": "PDF-sivua ei voitu lukea leiman sijoittamista varten.",
  "A página parece estar em branco.": "Sivu näyttää olevan tyhjä.",
  "A saída não pode ser o próprio arquivo de origem.": "Tulos ei voi olla itse lähdetiedosto.",
  "A senha atual não confere.": "Nykyinen salasana ei täsmää.",

@@ -48,6 +48,7 @@
  "A pasta e os {} PDFs dentro dela vão para a Lixeira do Windows.": "フォルダとその中の{}個のPDFはWindowsのごみ箱に移動します。",
  "A pasta está vazia.": "フォルダは空です。",
  "A primeira assinatura deste PDF não permite mais nenhuma mudança, nem novas assinaturas.": "このPDFの最初の署名は、これ以上の変更も新しい署名も許可していません。",
+ "A página do PDF não pôde ser lida para posicionar o carimbo.": "スタンプを配置するための PDF のページを読み込めませんでした。",
  "A página parece estar em branco.": "ページは白紙のようです。",
  "A saída não pode ser o próprio arquivo de origem.": "出力先を元のファイル自体にすることはできません。",
  "A senha atual não confere.": "現在のパスワードが一致しません。",

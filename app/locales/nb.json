@@ -48,6 +48,7 @@
  "A pasta e os {} PDFs dentro dela vão para a Lixeira do Windows.": "Mappen og de {} PDF-ene i den havner i papirkurven i Windows.",
  "A pasta está vazia.": "Mappen er tom.",
  "A primeira assinatura deste PDF não permite mais nenhuma mudança, nem novas assinaturas.": "Den første signaturen i denne PDF-en tillater ingen flere endringer eller nye signaturer.",
+ "A página do PDF não pôde ser lida para posicionar o carimbo.": "PDF-siden kunne ikke leses for å plassere stempelet.",
  "A página parece estar em branco.": "Siden ser ut til å være tom.",
  "A saída não pode ser o próprio arquivo de origem.": "Utdataene kan ikke være selve kildefilen.",
  "A senha atual não confere.": "Det nåværende passordet stemmer ikke.",

@@ -272,3 +272,21 @@ def test_placer_drag_moves_stamp_and_shows_serial(tmp):
     assert not place.overlaps()
     assert signing.STAMP_H > 0
     place.box.close()
+
+
+def test_stamp_page_is_read_in_the_isolated_reader_and_checked(tmp):
+    """1.18: o PDF é lido no leitor isolado; a resposta dele é conferida (não é confiável)."""
+    import signing
+    from pdfops import UserError
+    spec = signing._stamp_page_raw.isolated_spec
+    assert spec.worker == "view" and "path" in spec.inputs
+    ok = signing.StampPage(0, 1, 595.0, 842.0, [(1.0, 2.0, 230.0, 72.0)])
+    assert signing._checked_page(ok) == ok
+    for bad in (signing.StampPage(0, 1, float("nan"), 842.0, []),
+                signing.StampPage(0, 1, 595.0, 1e12, []),
+                signing.StampPage(3, 1, 595.0, 842.0, []),
+                signing.StampPage(0, 1, 595.0, 842.0, [(1.0, 2.0, float("inf"), 3.0)])):
+        with pytest.raises(UserError):
+            signing._checked_page(bad)
+    many = signing.StampPage(0, 1, 595.0, 842.0, [(1.0, 2.0, 3.0, 4.0)] * 5000)
+    assert len(signing._checked_page(many).others) == signing.MAX_STAMPS_ON_PAGE
