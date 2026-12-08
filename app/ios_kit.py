@@ -953,9 +953,41 @@ class _Overlay(QWidget):
             self._place()
         return False
 
+    MARGIN = 24          # espaço mínimo entre o painel e a borda da janela
+
     def _place(self):
-        self.panel.adjustSize()
-        self.panel.move((self.width() - self.panel.width()) // 2, (self.height() - self.panel.height()) // 2)
+        """
+        Altura do painel pela largura de verdade. O adjustSize() usava a altura "natural" dos textos com quebra de
+        linha (calculada para uma largura bem maior que a do painel), e um texto longo ficava cortado em cima e
+        embaixo. Texto que não cabe na janela rola dentro do painel (alert com `scroll_text`; o nome `scroll` já é
+        de um método do QWidget).
+        """
+        lay = self.panel.layout()
+        w = self.panel.width()
+        room = max(160, self.height() - 2 * self.MARGIN)
+        scroll = getattr(self, "scroll_text", None)
+        if scroll is not None:
+            area, label = scroll
+            area.setFixedHeight(max(1, label.heightForWidth(self._label_width(area, label, False))))
+            lay.invalidate()
+            total = lay.totalHeightForWidth(w)
+            if total > room:            # não cabe: o texto rola, o título e os botões ficam sempre à vista
+                area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+                area.setFixedHeight(max(80, area.height() - (total - room)))
+            else:
+                area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        if lay is not None and lay.hasHeightForWidth():
+            lay.invalidate()
+            h = max(lay.totalHeightForWidth(w), lay.totalMinimumSize().height())
+            self.panel.resize(w, min(h, room) if scroll is not None else h)
+        else:
+            self.panel.adjustSize()
+        self.panel.move((self.width() - self.panel.width()) // 2, max(0, (self.height() - self.panel.height()) // 2))
+
+    @staticmethod
+    def _label_width(area, label, with_bar: bool) -> int:
+        bar = area.verticalScrollBar().sizeHint().width() if with_bar else 0
+        return max(50, area.width() - bar) if area.width() > 0 else label.width()
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -1014,6 +1046,9 @@ def _line(vertical=False) -> QFrame:
     return f
 
 
+ALERT_LONG = 260       # caracteres: daqui para cima, o alerta fica mais largo e o texto pode rolar
+
+
 def alert(window: QWidget, title: str, message: str = "", buttons=(("OK", "default"),),
           text: str | None = None, placeholder: str = "", validator=None, secret: bool = False):
     """
@@ -1021,7 +1056,9 @@ def alert(window: QWidget, title: str, message: str = "", buttons=(("OK", "defau
     "cancel", "default" ou "destructive". Devolve o índice do botão (ou None se fechar),
     e, com `text`, o par (índice, texto digitado).
     """
-    ov = _Overlay(window.window(), 300)
+    # texto longo: painel mais largo (menos linhas, mais fácil de ler)
+    width = 300 if len(message) <= ALERT_LONG else 420
+    ov = _Overlay(window.window(), width)
     head = QVBoxLayout()
     head.setContentsMargins(18, 20, 18, 16)
     head.setSpacing(4)
@@ -1037,7 +1074,20 @@ def alert(window: QWidget, title: str, message: str = "", buttons=(("OK", "defau
         m.setWordWrap(True)
         m.setAlignment(Qt.AlignCenter)
         m.setStyleSheet(f"color: {T.hex('text')}; background: transparent;")
-        head.addWidget(m)
+        if len(message) > ALERT_LONG:
+            m.setAlignment(Qt.AlignLeft | Qt.AlignTop)     # texto longo, com itens: alinhado à esquerda lê melhor
+            # pode não caber numa janela baixa: o texto vai numa área que rola (ver _Overlay._place)
+            area = QScrollArea()
+            area.setFrameShape(QFrame.NoFrame)
+            area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            area.setWidgetResizable(True)
+            area.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+            area.setFixedWidth(width - 36)
+            area.setWidget(m)
+            head.addWidget(area)
+            ov.scroll_text = (area, m)
+        else:
+            head.addWidget(m)
     edit = None
     if text is not None:
         edit = QLineEdit(text)

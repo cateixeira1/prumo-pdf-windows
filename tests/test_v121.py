@@ -290,3 +290,47 @@ def test_stamp_page_is_read_in_the_isolated_reader_and_checked(tmp):
             signing._checked_page(bad)
     many = signing.StampPage(0, 1, 595.0, 842.0, [(1.0, 2.0, 3.0, 4.0)] * 5000)
     assert len(signing._checked_page(many).others) == signing.MAX_STAMPS_ON_PAGE
+
+
+def test_long_alert_shows_every_line(monkeypatch):
+    """O aviso do cofre (texto longo) aparecia cortado em cima e embaixo: a altura vinha da largura errada."""
+    from PySide6.QtWidgets import QLabel, QWidget
+
+    import ios_kit
+    seen = {}
+
+    def run(self):
+        self._place()
+        self.show()
+        QApplication.processEvents()
+        labels = [x for x in self.panel.findChildren(QLabel) if x.wordWrap()]
+        seen["labels"] = [(x.height(), x.heightForWidth(x.width())) for x in labels]
+        seen["panel"] = self.panel.geometry()
+        seen["window"] = self.rect()
+        seen["scroll"] = getattr(self, "scroll_text", None) is not None
+        self.hide()
+        return None
+
+    monkeypatch.setattr(ios_kit._Overlay, "run", run)
+    long_text = "\n".join(["• Uma linha longa de aviso, com bastante texto para quebrar em mais de uma linha."] * 8)
+    for size, scroll_expected in (((1100, 800), False), ((900, 360), True)):
+        w = QWidget()
+        w.resize(*size)
+        w.show()
+        ios_kit.alert(w, "Título", long_text, [("Agora não", "cancel"), ("Continuar", "default")])
+        assert seen["window"].contains(seen["panel"]), "o painel cabe na janela"
+        for h, need in seen["labels"]:
+            assert h >= need, f"texto cortado: {h} < {need}"
+        assert seen["scroll"], "texto longo vai numa área que rola"
+        if scroll_expected:
+            assert seen["panel"].height() <= seen["window"].height() - 2 * ios_kit._Overlay.MARGIN
+        w.close()
+    # alerta curto continua estreito e sem rolagem
+    w = QWidget()
+    w.resize(1100, 800)
+    w.show()
+    ios_kit.alert(w, "Remover?", "O arquivo vai para a Lixeira.")
+    assert seen["panel"].width() == 300 and not seen["scroll"]
+    for h, need in seen["labels"]:
+        assert h >= need
+    w.close()

@@ -361,7 +361,7 @@ def enable_vault(app) -> bool:
                 tr("• Os PDFs deixam de abrir direto no Explorador ou em outros programas: use “Exportar cópia”.") +
                 "\n" + tr("• O Prumo do iPhone ainda não abre o cofre.") + "\n" +
                 tr("• A nuvem pode guardar versões antigas, sem cifra, dos arquivos de antes. Num SSD, apagar não "
-                   "garante que o conteúdo antigo suma do disco.") + "\n" + bl_text,
+                   "garante que o conteúdo antigo suma do disco.") + "\n\n" + bl_text,
                 [("Agora não", "cancel"), ("Criar o cofre", "default")])
     if idx != 1:
         return False
