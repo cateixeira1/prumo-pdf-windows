@@ -384,6 +384,7 @@ def enable_vault(app) -> bool:
     app.hub.thumbs.mem.clear()
     app.hub.thumbs.best.clear()
     app._restart_idle()
+    app._library_changed()
     if ok:
         app.toast(trf("Cofre ligado: {} PDFs cifrados.", res.get("n", 0)))
     return ok
@@ -418,6 +419,49 @@ def new_recovery_key(app) -> None:
     recovery_key_sheet(app, v.new_recovery())
 
 
+DISABLE_TEXT = ("Os PDFs voltam a ser arquivos PDF comuns, na mesma pasta: qualquer programa deste computador, quem "
+                "pegar o computador e quem tiver acesso à pasta ou à conta da nuvem passa a conseguir lê-los. A senha "
+                "e a chave de recuperação deixam de valer. O Prumo do iPhone volta a abrir os PDFs desta biblioteca.")
+
+
+def disable_vault(app) -> bool:
+    """Desliga o cofre: confirma, pede a senha de novo e decifra a biblioteca (Library.migrate_from_vault)."""
+    from ios_kit import alert
+    lib = app.lib
+    v = lib.vault
+    if v is None:
+        return False
+    if alert(app, "Desligar o cofre?", DISABLE_TEXT,
+             [("Cancelar", "cancel"), ("Continuar", "destructive")]) != 1:
+        return False
+    # a senha de novo: com o Prumo aberto e destravado por outra pessoa, o cofre não pode ser desligado
+    while True:
+        res = alert(app, "Senha do cofre", "Digite a senha do cofre para desligá-lo.",
+                    [("Cancelar", "cancel"), ("Desligar o cofre", "destructive")], text="", secret=True)
+        if not res or res[0] != 1:
+            return False
+        check = vault.Vault.load(v.keyfile)
+        ok = throttled(app.settings, lambda: check.unlock_password(res[1]))
+        check.lock()
+        if ok is True:
+            break
+        alert(app, "Senha incorreta", ok if isinstance(ok, str) else tr("A senha do cofre não confere."),
+              [("OK", "default")])
+    out = {}
+    ok = app.attempt(lambda: out.setdefault("n", app.run_with_progress(
+        "Decifrando a biblioteca…", lambda progress: lib.migrate_from_vault(v, progress))))
+    app.hub.thumbs.mem.clear()
+    app.hub.thumbs.best.clear()
+    if not ok:
+        return False
+    vault.set_current(None)            # apaga a chave-mestra da memória
+    app.set_setting("vault_password_checked", "")
+    app._restart_idle()                # sem cofre, a trava só existe se houver senha do app
+    app._library_changed()
+    app.toast(trf("Cofre desligado: {} PDFs voltaram a ser PDF comuns.", out.get("n", 0)))
+    return True
+
+
 def vault_section(app, c, SectionTitle, small_button, status_row) -> None:
     """Ajustes > Cofre."""
     from ios_kit import Label, TileCard
@@ -434,6 +478,7 @@ def vault_section(app, c, SectionTitle, small_button, status_row) -> None:
     if on:
         row.addWidget(small_button("Mudar senha do cofre…", lambda: change_password(app)))
         row.addWidget(small_button("Nova chave de recuperação…", lambda: new_recovery_key(app)))
+        row.addWidget(small_button("Desligar o cofre…", lambda: disable_vault(app) and app.refresh_settings(), "red"))
     else:
         row.addWidget(small_button("Ligar o cofre…", lambda: enable_vault(app) and app.refresh_settings()))
     card.lay.addWidget(Label(

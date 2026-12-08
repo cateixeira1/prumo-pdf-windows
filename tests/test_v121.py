@@ -334,3 +334,78 @@ def test_long_alert_shows_every_line(monkeypatch):
     for h, need in seen["labels"]:
         assert h >= need
     w.close()
+
+
+# --- Desligar o cofre ------------------------------------------------------------------------------------
+
+def test_library_leaves_the_vault(tmp_path):
+    import hashlib
+
+    import summary
+    import vault
+    from library import Library
+    from test_v119 import PW, SECRET, _library
+    root, lib = _library(tmp_path)
+    before = {i.rel: hashlib.sha256(i.path.read_bytes()).hexdigest() for i in lib.items}
+    laudo = next(i for i in lib.items if "Laudo" in i.rel)
+    lib.set_favorite(laudo, True)
+    v, _ = vault.Vault.create(lib.meta_dir, PW)
+    vault.set_current(v)
+    lib.migrate_to_vault(v)
+    item = next(i for i in lib.items if "Laudo" in i.rel)
+    lib.apply_analysis(item.id, "x", Library.analyze(item.path))
+    summary.add_excerpts(lib, item, [([1], SECRET)])
+    solto = root / "Pasta" / "Solto.prumo"                          # .prumo que ainda não está na lista
+    solto.write_bytes(v.seal(digital_pdf(tmp_path / "s.pdf", 1).read_bytes(), {"name": "Solto.pdf"}))
+    assert lib.migrate_from_vault(v) >= 3
+    assert lib.vault is None and not vault.Vault.exists(lib.meta_dir)
+    assert not [p for p in root.rglob("*.prumo") if p.is_file()] and (lib.meta_dir / "library.json").exists()
+    assert not (lib.meta_dir / "biblioteca.prumo").exists()
+    after = {i.rel: hashlib.sha256(i.path.read_bytes()).hexdigest() for i in lib.items}
+    for rel, digest in before.items():
+        assert after[rel] == digest, f"{rel}: o PDF voltou igual"
+    assert "Pasta/Solto.pdf" in after
+    assert lib.item_by_path("Pasta/Laudo.pdf").meta.favorite
+    store = list(Path(lib.root, *summary.STORE_DIR).glob("*.json"))
+    assert store and not any(vault.is_sealed(p) for p in store)
+    assert all(not f.read_bytes().startswith(b"PRL1") for f in lib.text_dir.glob("*.txt"))
+    # reabrir sem cofre: biblioteca comum
+    vault.set_current(None)
+    lib2 = Library(root, local_dir=tmp_path / "local")
+    assert lib2.vault is None and {i.rel for i in lib2.items} == set(after)
+
+
+def test_window_disables_the_vault_only_with_the_password(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+
+    import ios_kit
+    import vault
+    import vault_ui
+    from app_window import MainWindow
+    from test_v119 import PW, _library
+    root, lib = _library(tmp_path)
+    w = MainWindow(QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat), lib)
+    w.resize(1000, 760)
+    w.show()
+    monkeypatch.setattr(vault_ui, "bitlocker_on", lambda: None)
+    monkeypatch.setattr(vault_ui, "new_password_sheet", lambda *a, **k: PW)
+    monkeypatch.setattr(vault_ui, "recovery_key_sheet", lambda win, code: None)
+    answers = []
+
+    def fake_alert(win, title, message="", buttons=(), text=None, **k):
+        if text is not None:
+            return (1, answers.pop(0)) if answers else (0, "")
+        return 1
+    monkeypatch.setattr(ios_kit, "alert", fake_alert)
+    assert vault_ui.enable_vault(w) and w.lib.vault is not None
+    answers[:] = ["senha errada"]                    # senha errada e depois cancela: nada muda
+    assert vault_ui.disable_vault(w) is False
+    assert w.lib.vault is not None and [p for p in root.rglob("*.prumo") if p.is_file()]
+    w.settings.setValue("app_lock_failures", 0)
+    answers[:] = [PW]
+    assert vault_ui.disable_vault(w) is True
+    assert w.lib.vault is None and vault.current() is None
+    assert not [p for p in root.rglob("*.prumo") if p.is_file()] and {i.rel for i in w.lib.items} == {"Contestação.pdf", "Pasta/Laudo.pdf"}
+    assert not w.lock_enabled, "sem cofre e sem senha do app, não há trava"
+    w.hub.shutdown()
+    w.close()

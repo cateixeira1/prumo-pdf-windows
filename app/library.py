@@ -852,6 +852,13 @@ class Library:
         metadados vão para biblioteca.prumo, o texto extraído e os resumos passam a ser cifrados, e as cópias
         locais em texto claro (miniaturas, versões para desfazer) são apagadas. Devolve quantos PDFs cifrou.
         """
+        listeners, self._listeners = self._listeners, []     # ver migrate_from_vault
+        try:
+            return self._seal_all(v, progress)
+        finally:
+            self._listeners = listeners
+
+    def _seal_all(self, v, progress=None) -> int:
         import hashlib as _h
 
         import vault as _vault
@@ -910,8 +917,114 @@ class Library:
         self.reload()
         return done
 
+    def migrate_from_vault(self, v, progress=None) -> int:
+        """
+        Desliga o cofre nesta biblioteca (o caminho inverso de migrate_to_vault): cada .prumo volta a ser .pdf, com
+        o nome, a data e a marca de "baixado da internet" guardados nos metadados cifrados; o PDF decifrado é
+        conferido (SHA-256) antes de o .prumo ser apagado. Os metadados voltam para library.json, o texto extraído
+        e os resumos voltam a texto comum, as miniaturas e versões cifradas são apagadas (refeitas quando
+        precisar) e, no fim, o arquivo de chaves é apagado. Se algo falhar no meio, o cofre continua ligado e os
+        PDFs já decifrados voltam a ser cifrados na próxima leitura da pasta (_seal_strays); dá para tentar de
+        novo. Devolve quantos PDFs decifrou.
+        """
+        import vault as _vault
+        if self.vault is None:
+            return 0
+        if not v.unlocked:
+            raise _vault.VaultLocked()
+        self._unsealing = True
+        # roda numa linha separada (run_with_progress): quem escuta a biblioteca mexe na tela, e isso só pode
+        # acontecer na linha da tela. Quem chamou avisa a tela no fim (app._library_changed).
+        listeners, self._listeners = self._listeners, []
+        try:
+            self.reload()
+            return self._unseal_all(v, progress)
+        finally:
+            self._unsealing = False
+            self._listeners = listeners
+
+    def _unseal_all(self, v, progress) -> int:
+        import hashlib as _h
+
+        import summary as _summary
+        import vault as _vault
+        targets: list[tuple[Path, str, object]] = [(it.path, it.folder, it) for it in self.items]
+        known = {t[0].resolve() for t in targets}
+        for dirpath, dirnames, filenames in os.walk(self.root):       # .prumo que ainda não estão na lista
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != META_DIR]
+            for f in filenames:
+                full = Path(dirpath) / f
+                if f.lower().endswith(_vault.EXT) and full.resolve() not in known and _sealed(full):
+                    rel_dir = os.path.relpath(dirpath, self.root).replace(os.sep, "/")
+                    targets.append((full, "" if rel_dir == "." else rel_dir, None))
+        done = 0
+        for k, (src, folder, it) in enumerate(targets, 1):
+            if progress:
+                progress(k, len(targets), src.stem)
+            data, meta = v.open(src.read_bytes(), want_meta=True)
+            meta = meta if isinstance(meta, dict) else {}
+            dest = core_unique(self.folder_path(folder), src.stem, ".pdf")
+            tmp = dest.with_name(dest.name + ".part")
+            tmp.write_bytes(data)
+            if _h.sha256(tmp.read_bytes()).digest() != _h.sha256(data).digest():
+                tmp.unlink(missing_ok=True)
+                raise UserError(trf("Não foi possível conferir a cópia decifrada de “{}”. Nada foi apagado.",
+                                    src.stem))
+            os.replace(tmp, dest)
+            try:
+                modified = meta.get("modified")
+                if isinstance(modified, int) and modified > 0:
+                    os.utime(dest, (modified, modified))
+            except OSError:
+                pass
+            zone = meta.get("zone")
+            winsys.write_zone(dest, zone if isinstance(zone, str) else None)
+            if it is not None:
+                it.meta.path = self.rel_of(dest)
+                it.meta.has_undo = False
+            src.unlink()
+            done += 1
+        # texto extraído e resumos: de volta a texto comum; miniaturas e versões para desfazer: apagadas
+        for f in self.text_dir.glob("*.txt"):
+            try:
+                raw = f.read_bytes()
+                if raw.startswith(b"PRL1"):
+                    f.write_bytes(v.open_local(raw, "texto"))
+            except (OSError, _vault.VaultError):
+                f.unlink(missing_ok=True)
+        for d in (self.thumbs_dir, self.versions_dir):
+            for f in d.glob("*"):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+        store = Path(self.root, *_summary.STORE_DIR)
+        for f in store.glob("*.json") if store.is_dir() else []:
+            try:
+                raw = f.read_bytes()
+                if _vault.is_sealed(raw):
+                    tmp = f.with_suffix(".tmp")
+                    tmp.write_bytes(v.open(raw))
+                    os.replace(tmp, f)
+            except (OSError, _vault.VaultError):
+                pass
+        old_meta = self.meta_file
+        self.vault, self.ext = None, ".pdf"
+        self.meta_file = self.meta_dir / "library.json"
+        self._texts.clear()
+        self._disk_stamp = None
+        self._disk_entries = {}
+        self.save_meta()
+        if old_meta != self.meta_file:
+            old_meta.unlink(missing_ok=True)
+        v.keyfile.unlink(missing_ok=True)
+        self.reload()
+        return done
+
     def _seal_strays(self) -> None:
         """PDF solto na pasta do cofre (copiado pelo Explorador ou por outro aparelho): é cifrado e o original some."""
+        if getattr(self, "_unsealing", False):     # desligando o cofre: os PDFs decifrados não podem voltar ao cofre
+            return
         for dirpath, dirnames, filenames in os.walk(self.root):
             dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != META_DIR]
             for f in filenames:
@@ -1036,6 +1149,16 @@ def _hide(path: Path) -> None:
             ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x02)  # FILE_ATTRIBUTE_HIDDEN
         except Exception:
             pass
+
+
+def core_unique(folder: Path, stem: str, ext: str) -> Path:
+    """Caminho livre na pasta: "Nome.pdf", "Nome (2).pdf"..."""
+    cand = Path(folder) / f"{stem}{ext}"
+    n = 2
+    while cand.exists():
+        cand = Path(folder) / f"{stem} ({n}){ext}"
+        n += 1
+    return cand
 
 
 def _sealed(path) -> bool:
