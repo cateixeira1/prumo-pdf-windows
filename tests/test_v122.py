@@ -131,8 +131,15 @@ def test_window_asks_once_and_remembers(tmp_path, monkeypatch):
     c = digital_pdf(tmp_path / "fora" / "C.pdf", 1)
     w.import_paths([c])
     assert c.exists() and "C.pdf" in {i.rel for i in w.lib.items}
+    # a análise dos PDFs novos roda em segundo plano: espera terminar antes de fechar a janela
+    import time
+    deadline = time.time() + 60
+    while time.time() < deadline and not all(i.page_count for i in w.lib.items):
+        app.processEvents()
+        time.sleep(0.05)
     w.hub.shutdown()
     w.close()
+    app.processEvents()
 
 
 def test_vault_texts_mention_the_iphone():
