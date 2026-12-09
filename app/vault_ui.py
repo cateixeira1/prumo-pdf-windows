@@ -5,7 +5,7 @@ O cofre em si fica em vault.py; a biblioteca cifrada, em library.py (migrate_to_
 com o usuário. Regras que valem aqui:
 - Senha e chave de recuperação perdidas significam documentos perdidos: os avisos dizem isso com todas as
   letras e orientam guardar as duas num gerenciador de senhas, com a chave também impressa.
-- O Prumo do iPhone ainda não abre o cofre: o aviso de criação diz isso.
+- O Prumo do iPhone abre o mesmo cofre (versão 1.17.0 ou mais nova), com a mesma senha.
 - Tentativas erradas seguem a mesma espera crescente da trava (5 livres; depois 5 s, 10 s... até 5 min).
 """
 
@@ -359,7 +359,8 @@ def enable_vault(app) -> bool:
                 tr("• Se você perder a senha e a chave de recuperação, os documentos ficam perdidos para sempre. "
                    "Nem a Color Software consegue abrir.") + "\n" +
                 tr("• Os PDFs deixam de abrir direto no Explorador ou em outros programas: use “Exportar cópia”.") +
-                "\n" + tr("• O Prumo do iPhone ainda não abre o cofre.") + "\n" +
+                "\n" + tr("• O Prumo do iPhone (1.17 ou mais novo) abre o mesmo cofre, com a mesma senha, se a biblioteca "
+                   "estiver na mesma nuvem.") + "\n" +
                 tr("• A nuvem pode guardar versões antigas, sem cifra, dos arquivos de antes. Num SSD, apagar não "
                    "garante que o conteúdo antigo suma do disco.") + "\n\n" + bl_text,
                 [("Agora não", "cancel"), ("Criar o cofre", "default")])
@@ -421,7 +422,7 @@ def new_recovery_key(app) -> None:
 
 DISABLE_TEXT = ("Os PDFs voltam a ser arquivos PDF comuns, na mesma pasta: qualquer programa deste computador, quem "
                 "pegar o computador e quem tiver acesso à pasta ou à conta da nuvem passa a conseguir lê-los. A senha "
-                "e a chave de recuperação deixam de valer. O Prumo do iPhone volta a abrir os PDFs desta biblioteca.")
+                "e a chave de recuperação deixam de valer, aqui e no iPhone.")
 
 
 def disable_vault(app) -> bool:

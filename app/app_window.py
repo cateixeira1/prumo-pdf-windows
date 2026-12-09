@@ -21,6 +21,12 @@ from pdfops import UserError
 from services import JobCenter, LibraryHub
 
 
+IMPORT_MOVE_TEXT = ("Mover: o PDF entra na biblioteca e o original é apagado de vez (não vai para a Lixeira), depois de o "
+                    "Prumo conferir a cópia. Assim não ficam duas cópias do documento no computador. Se o original "
+                    "estiver numa pasta da nuvem, a nuvem pode guardar uma cópia na lixeira dela; num SSD, apagar não "
+                    "garante que o conteúdo suma do disco.\n\nCopiar: o original continua onde está.")
+
+
 class _SessionWatch(QAbstractNativeEventFilter):
     """
     Avisa as janelas quando o Windows bloqueia a sessão (Win+L, troca de usuário) ou entra em suspensão.
@@ -583,9 +589,13 @@ class MainWindow(QMainWindow):
             if it:
                 items.append(it)
         res = {}
-        if outside and self.attempt(lambda: res.setdefault("items", self.lib.import_files(outside, folder)),
+        move = self.import_move() if outside else False
+        if move is None:
+            return items + converted
+        if outside and self.attempt(lambda: res.setdefault("items", self.lib.import_files(outside, folder, move)),
                                     busy="Importando…"):
             items.extend(res["items"])
+            self._report_kept()
         return items + converted
 
     # --- converter outros arquivos em PDF ---
@@ -787,6 +797,35 @@ class MainWindow(QMainWindow):
             self.set_setting("import_dir", str(Path(files[0]).parent))
             self.import_paths(files, folder)
 
+    # --- mover ou copiar ao importar (1.22.0) ---
+    def import_move(self) -> bool | None:
+        """
+        True: mover (o original é apagado de vez depois de conferido); False: copiar; None: cancelou.
+        Pergunta uma vez e guarda a escolha (Ajustes › Importar PDFs).
+        """
+        mode = str(self.setting("import_mode", "") or "")
+        if mode in ("move", "copy"):
+            return mode == "move"
+        from ios_kit import alert
+        msg = tr(IMPORT_MOVE_TEXT)
+        if self.lib.vault is not None:
+            msg += "\n\n" + tr("Com o cofre ligado, mover é o recomendado: o original fora do cofre continua legível "
+                                "por qualquer programa.")
+        msg += "\n\n" + tr("A escolha fica guardada; dá para mudar em Ajustes › Importar PDFs.")
+        idx = alert(self, "Mover ou copiar para a biblioteca?", msg,
+                    [("Cancelar", "cancel"), ("Copiar", "default"), ("Mover", "default")])
+        if idx not in (1, 2):
+            return None
+        self.set_setting("import_mode", "move" if idx == 2 else "copy")
+        return idx == 2
+
+    def _report_kept(self) -> None:
+        kept = getattr(self.lib, "import_kept", [])
+        if kept:
+            self.lib.import_kept = []
+            self.toast(trn(len(kept), "1 original não pôde ser apagado e continua onde estava: {}.",
+                           "{} originais não puderam ser apagados e continuam onde estavam.", ", ".join(kept[:1])))
+
     def import_paths(self, paths, folder: str = ""):
         import convert
         pdfs, others = [], []
@@ -810,8 +849,12 @@ class MainWindow(QMainWindow):
             self.toast("Esses PDFs já estão na biblioteca.")
             return
         res = {}
-        if self.attempt(lambda: res.setdefault("items", self.lib.import_files(pdfs, folder)), busy="Importando…"):
+        move = self.import_move()
+        if move is None:
+            return
+        if self.attempt(lambda: res.setdefault("items", self.lib.import_files(pdfs, folder, move)), busy="Importando…"):
             items = res["items"]
+            self._report_kept()
             if len(items) == 1:
                 self.toast(trf("PDF importado: {}", items[0].name), "Abrir", lambda: self.open_document(items[0].id))
             elif items:
@@ -998,13 +1041,22 @@ class MainWindow(QMainWindow):
         others = [Path(p) for p in list(open_paths) + list(convert_paths)
                   if convert.is_convertible(p) and Path(p).is_file()]
         opened = None
+        outside = [p for p in pdfs if not self.lib.contains(p)]
+        move = self.import_move() if outside else False
+        if move is None:
+            pdfs = [p for p in pdfs if self.lib.contains(p)]
+        kept = []
         for p in pdfs:
             same = backup.find_same_file(p, self.lib)
             if same is None:
                 res = {}
-                if self.attempt(lambda: res.setdefault("items", self.lib.import_files([p], ""))) and res["items"]:
+                if self.attempt(lambda: res.setdefault("items", self.lib.import_files([p], "", bool(move)))) \
+                        and res["items"]:
                     same = res["items"][0]
+                kept += getattr(self.lib, "import_kept", [])
             opened = same or opened
+        self.lib.import_kept = kept
+        self._report_kept()
         if others:
             made = self.convert_files(others, "")
             if made and opened is None and len(made) == 1:

@@ -2579,6 +2579,19 @@ class SettingsScreen(Screen):
         card.lay.addLayout(row)
         c.addWidget(card)
 
+        c.addWidget(SectionTitle("Importar PDFs"))
+        card = TileCard()
+        mode = QComboBox()
+        for key, label in (("", "Perguntar ao importar"), ("move", "Mover para a biblioteca (o original é apagado)"),
+                           ("copy", "Copiar para a biblioteca (o original fica onde está)")):
+            mode.addItem(tr(label), key)
+        mode.setCurrentIndex(max(0, mode.findData(str(app.setting("import_mode", "") or ""))))
+        mode.currentIndexChanged.connect(lambda _i: app.set_setting("import_mode", mode.currentData()))
+        card.lay.addWidget(mode)
+        import app_window
+        card.lay.addWidget(Label(app_window.IMPORT_MOVE_TEXT, 13, 400, "secondary"))
+        c.addWidget(card)
+
         c.addWidget(SectionTitle("Segurança"))
         card = TileCard()
         import security

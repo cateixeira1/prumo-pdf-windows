@@ -214,6 +214,14 @@ def thumb_prefix(path: str | Path) -> str:
     return hashlib.sha1(os.path.normcase(os.path.abspath(str(path))).encode("utf-8")).hexdigest()[:16]
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 # --- Biblioteca ---------------------------------------------------------------
 
 class Library:
@@ -813,17 +821,54 @@ class Library:
         self.reload()
         return [i for i in (self.item_by_path(r) for r in rels) if i]
 
-    def import_files(self, paths: list[str | Path], folder: str = "") -> list[PDFItem]:
+    def import_files(self, paths: list[str | Path], folder: str = "", move: bool = False) -> list[PDFItem]:
+        """
+        Traz PDFs de fora para a biblioteca. Com `move` (1.22.0), o original é apagado de vez (não vai para a
+        Lixeira) depois de o conteúdo da cópia na biblioteca ser conferido (SHA-256, decifrado se for do cofre).
+        Original que não pôde ser apagado (somente leitura, aberto em outro programa) ou cópia que não bateu:
+        o original fica onde estava e o nome vai para `import_kept`.
+        """
         rels = []
+        self.import_kept: list[str] = []
         for p in paths:
             p = Path(p)
             if p.suffix.lower() != ".pdf" or not p.is_file():
                 continue
+            if move and self.contains(p):          # já está na biblioteca: mover seria só apagar
+                continue
+            before = _sha256_file(p) if move else None
             dest = self.unique_path(folder, p.stem)
             self.store_copy(p, dest)
             rels.append(self.rel_of(dest))
+            if not move:
+                continue
+            try:
+                same = self.content_sha256(dest) == before
+            except Exception:  # noqa: BLE001 - qualquer falha na conferência: o original fica
+                same = False
+            if not same:
+                self.import_kept.append(p.name)
+                continue
+            try:
+                os.remove(p)
+            except OSError:
+                self.import_kept.append(p.name)
         self.reload()
         return [i for i in (self.item_by_path(r) for r in rels) if i]
+
+    def contains(self, path: Path) -> bool:
+        """O arquivo está dentro da pasta da biblioteca?"""
+        try:
+            return self.root.resolve() in Path(path).resolve().parents
+        except OSError:
+            return False
+
+    def content_sha256(self, path: Path) -> str:
+        """SHA-256 do conteúdo de um arquivo da biblioteca (decifrado, se for do cofre)."""
+        data = Path(path).read_bytes()
+        if self.vault is not None and data[:8] == __import__("vault").MAGIC:
+            data = self.vault.open(data)
+        return hashlib.sha256(data).hexdigest()
 
     def store_copy(self, src: Path, dest: Path) -> None:
         """
