@@ -78,7 +78,7 @@ class DocMeta:
     @classmethod
     def from_dict(cls, d: dict) -> "DocMeta | None":
         """Leitura tolerante: ignora campos desconhecidos e aceita campos ausentes."""
-        if not isinstance(d, dict) or not d.get("path") or not d.get("id"):
+        if not isinstance(d, dict) or not d.get("path") or not valid_id(d.get("id")):
             return None
         names = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in d.items() if k in names})
@@ -607,12 +607,13 @@ class Library:
         if not value:
             return None
         if value.startswith("id:"):
-            return value[3:]
+            return value[3:] if valid_id(value[3:]) else None
         m = by_path.get(value)
         if m:
             return m.id
         entry = self._disk_entries.get(value)
-        return entry.get("id") if entry else None
+        mid = entry.get("id") if entry else None
+        return mid if valid_id(mid) else None
 
     def _sync_disk(self) -> None:
         """Traz do library.json o que outro aparelho mudou (só quando o arquivo mudou)."""
@@ -647,7 +648,7 @@ class Library:
             return DocMeta(path=rel)
         kwargs = {f: entry.get(f) for f in SHARED_FIELDS if entry.get(f) is not None}
         mid = entry.get("id")
-        if mid and mid not in used_ids:
+        if valid_id(mid) and mid not in used_ids:
             kwargs["id"] = mid
             used_ids.add(mid)
         try:
