@@ -31,6 +31,19 @@ import vault  # noqa: E402
 PW = "senha do cofre de teste"
 
 
+def _close(w):
+    """A análise dos PDFs novos roda em segundo plano: espera terminar antes de fechar a janela (como em
+    test_v122.py; fechar no meio derruba o Python no fim dos testes no Windows)."""
+    import time
+    deadline = time.time() + 60
+    while time.time() < deadline and not all(i.page_count for i in w.lib.items):
+        app.processEvents()
+        time.sleep(0.05)
+    w.hub.shutdown()
+    w.close()
+    app.processEvents()
+
+
 def _window(tmp_path, monkeypatch):
     import exchange_ui
     import ios_kit
@@ -83,8 +96,7 @@ def test_connect_receive_and_send(tmp_path, monkeypatch):
     assert len(out) == 1 and out[0].suffix == ".gotitenv"
     got = gotit.receive(out[0])
     assert got.data == pdf and got.meta["from_app"] == "prumo" and got.meta["name"] == "Ata da reunião.pdf"
-    w.hub.shutdown()
-    w.close()
+    _close(w)
 
 
 def test_envelope_from_an_unknown_vault_is_refused(tmp_path, monkeypatch):
@@ -98,8 +110,7 @@ def test_envelope_from_an_unknown_vault_is_refused(tmp_path, monkeypatch):
     assert exchange_ui.receive(w, [sent]) == []
     assert {i.rel for i in w.lib.items} == before and sent.exists()
     assert any("não está conectado" in str(a) for a in answers)
-    w.hub.shutdown()
-    w.close()
+    _close(w)
 
 
 def test_without_the_vault_nothing_is_received(tmp_path, monkeypatch):
@@ -115,8 +126,7 @@ def test_without_the_vault_nothing_is_received(tmp_path, monkeypatch):
     f = tmp_path / "x.prumoenv"
     f.write_bytes(envelope.MAGIC + b"\0" * 300)
     assert exchange_ui.exchange_for(w) is None and exchange_ui.receive(w, [f]) == [] and f.exists()
-    w.hub.shutdown()
-    w.close()
+    _close(w)
 
 
 def test_disabling_the_vault_drops_the_connections(tmp_path, monkeypatch):
@@ -127,8 +137,7 @@ def test_disabling_the_vault_drops_the_connections(tmp_path, monkeypatch):
     assert store.is_file()
     w.lib.migrate_from_vault(w.lib.vault)
     assert not store.exists()
-    w.hub.shutdown()
-    w.close()
+    _close(w)
 
 
 def test_version_and_file_types():
