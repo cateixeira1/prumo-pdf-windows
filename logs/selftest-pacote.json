@@ -1,0 +1,86 @@
+{
+  "ocrmypdf": "17.14.1",
+  "tessdata": "C:\\Program Files\\WindowsApps\\PrumoPDF.Teste_1.23.2.0_x64__85tx1s1nm9scr\\_internal\\tessdata",
+  "tessdata_best": "C:\\Program Files\\WindowsApps\\PrumoPDF.Teste_1.23.2.0_x64__85tx1s1nm9scr\\_internal\\tessdata_best",
+  "tesseract": "C:\\Program Files\\WindowsApps\\PrumoPDF.Teste_1.23.2.0_x64__85tx1s1nm9scr\\tesseract\\tesseract.exe",
+  "heic": true,
+  "icon": "C:\\Program Files\\WindowsApps\\PrumoPDF.Teste_1.23.2.0_x64__85tx1s1nm9scr\\_internal\\assets\\PrumoPDF.ico",
+  "dewarp": true,
+  "version": "1.23.2",
+  "machine": "2 núcleos, 4 processadores lógicos, 16 GB de memória (13.4 GB livres), na tomada",
+  "qt_translations": true,
+  "locales": {
+    "en": 1160,
+    "es": 1160,
+    "fr": 1160,
+    "de": 1160,
+    "ja": 1160,
+    "zh-CN": 1160,
+    "zh-TW": 1160,
+    "nb": 1160,
+    "sv": 1160,
+    "da": 1160,
+    "fi": 1160
+  },
+  "ocr_jobs": 3,
+  "hardening": {
+    "release": true,
+    "qt_vars_removed": [
+      "QML2_IMPORT_PATH"
+    ],
+    "dll_search_restricted": true,
+    "image_load_policy": true
+  },
+  "sandbox": {
+    "level": "appcontainer",
+    "render": [
+      100,
+      150,
+      400
+    ],
+    "probe": {
+      "read": {
+        "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\prumo-conferencia-v9av36ae\\segredo.txt": "PermissionError: [Errno 13] Permission denied: 'C:\\\\Users\\\\RUNNER~1\\\\AppData\\\\Local\\\\Temp\\\\prumo-conferencia-v9av36ae\\\\segredo.txt'"
+      },
+      "level": "appcontainer",
+      "write": "PermissionError: [Errno 13] Permission denied: 'C:\\\\Users\\\\runneradmin\\\\prumo-leitor-teste-6112.txt'",
+      "list": "PermissionError: [WinError 5] Access is denied: 'C:\\\\Users\\\\runneradmin'",
+      "network": "PermissionError: [WinError 10013] An attempt was made to access a socket in a way forbidden by its access permissions",
+      "process": "PermissionError: [Errno 13] Permission denied: 'nul'",
+      "temp_write": "ok",
+      "appcontainer": true,
+      "integrity": 4096
+    },
+    "isolated": true,
+    "ok": true,
+    "ocr": {
+      "code": 0,
+      "done": "ok",
+      "errors": [],
+      "output": true,
+      "ok": true
+    },
+    "status": {
+      "probe": {
+        "level": "appcontainer",
+        "starts": 1,
+        "crashes": 0,
+        "errors": [],
+        "last_failure": ""
+      }
+    }
+  },
+  "vault": {
+    "ok": true,
+    "argon2_reference": true,
+    "create_s": 0.17,
+    "unlock": true,
+    "unlock_s": 0.16,
+    "roundtrip": true,
+    "tamper_refused": true,
+    "recovery": true
+  },
+  "packaged": true,
+  "settings_probe": "antes-da-store",
+  "ok": true
+}
