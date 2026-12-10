@@ -2,7 +2,7 @@
 ; Gerado pelo build.ps1. O motor de OCR (Tesseract) vai dentro da pasta do aplicativo ({app}\tesseract).
 
 #define AppName "Prumo PDF"
-#define AppVersion "1.23.1"
+#define AppVersion "1.23.2"
 #define AppExe "PrumoPDF.exe"
 
 [Setup]
@@ -59,6 +59,7 @@ Root: HKA; Subkey: "Software\Prumo\PrumoPDF\Capabilities"; ValueType: string; Va
 Root: HKA; Subkey: "Software\Prumo\PrumoPDF\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PDF e OCR no seu computador"
 Root: HKA; Subkey: "Software\Prumo\PrumoPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "PrumoPDF.Document"
 ; 1.23.0: envio cifrado do Got It! (.prumoenv) abre no Prumo, que guarda o PDF no cofre.
+; 1.23.2: 1.23.1 (auditoria) junto com o código de conferência maior e os envios aos blocos (X-2, X-3).
 Root: HKA; Subkey: "Software\Classes\.prumoenv"; ValueType: string; ValueName: ""; ValueData: "PrumoPDF.Envelope"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\PrumoPDF.Envelope"; ValueType: string; ValueName: ""; ValueData: "Envio cifrado para o Prumo PDF"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\PrumoPDF.Envelope\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
