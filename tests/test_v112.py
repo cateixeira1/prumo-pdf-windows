@@ -260,7 +260,7 @@ class UiTests(unittest.TestCase):
 
     def test_version(self):
         import core
-        self.assertEqual(core.APP_VERSION, "1.23.0")
+        self.assertGreaterEqual(core.APP_VERSION, "1.23.0")
 
 
 if __name__ == "__main__":

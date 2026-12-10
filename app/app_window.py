@@ -240,6 +240,7 @@ class MainWindow(QMainWindow):
         import sandbox
         sandbox.shutdown()
         self.lib._texts.clear()
+        self._exchange = None       # 1.23.1: as chaves de troca (decifradas) também saem da memória
         self.lib.vault.lock()
 
     # --- Windows: travar junto com o Windows e esconder das capturas de tela ---

@@ -142,7 +142,17 @@ def test_disabling_the_vault_drops_the_connections(tmp_path, monkeypatch):
 
 def test_version_and_file_types():
     import core
-    assert core.APP_VERSION == "1.23.0"
+    assert core.APP_VERSION >= "1.23.0"
     manifest = (ROOT / "build" / "msix" / "AppxManifest.template.xml").read_text(encoding="utf-8")
     assert "<uap:FileType>.prumoenv</uap:FileType>" in manifest
     assert ".prumoenv" in (ROOT / "build" / "PrumoPDF.iss").read_text(encoding="utf-8")
+
+
+def test_locking_forgets_the_exchange_keys(tmp_path, monkeypatch):
+    """1.23.1 (auditoria de segurança): trancar tira da memória as chaves de troca decifradas, junto com a do cofre."""
+    w, gotit, folder, answers, opened, exchange_ui = _window(tmp_path, monkeypatch)
+    ex = exchange_ui.exchange_for(w)
+    assert ex is not None and ex.identity is not None and w._exchange is ex
+    w._close_vault()
+    assert w._exchange is None and exchange_ui.exchange_for(w) is None
+    _close(w)

@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
+# 1.23.1 (auditoria de segurança): a escrita no repositório só serve para publicar a branch windows-output, no
+# último passo. A credencial não fica no checkout (persist-credentials: false) nem no ambiente dos passos que montam
+# e testam (eles rodam código de terceiros: pacotes Python, Tesseract, pytest); só o passo de publicar recebe o token.
 permissions:
   contents: write
 
@@ -18,10 +21,11 @@ jobs:
     timeout-minutes: 75
     env:
       OUT: ${{ github.workspace }}\ci-output
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Gerar o aplicativo e o instalador (setup.exe)
         id: build
@@ -52,7 +56,7 @@ jobs:
           New-Item -ItemType Directory -Force "$tessDir\tessdata" | Out-Null
           Copy-Item "tessdata\por.traineddata" "$tessDir\tessdata\" -Force
           $env:Path = "$tessDir;$env:Path"
-          & uv pip install --python .venv\Scripts\python.exe pytest pytest-timeout | Out-Null
+          & uv pip install --python .venv\Scripts\python.exe "pytest==9.2.0" "pytest-timeout==2.4.0" | Out-Null
           # O leitor isolado (1.18.0) roda num AppContainer, que só lê pastas liberadas para ele. Na versão
           # instalada, Arquivos de Programas já é legível; aqui, os testes usam o Python solto: libera as pastas dele.
           & .venv\Scripts\python.exe tools\sandbox_grant.py
@@ -242,6 +246,8 @@ jobs:
       - name: Publicar resultados (branch windows-output, sem instalador)
         if: always()
         shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           "build=${{ steps.build.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"
           "test=${{ steps.test.outcome }}" | Out-File -Append -Encoding utf8 "$env:OUT\STATUS.txt"

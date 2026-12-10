@@ -15,11 +15,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PYTHONIOENCODING: utf-8
       OUT: ${{ github.workspace }}\msix-output
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false            # 1.23.1: nenhum passo daqui escreve no repositório
 
       - name: Montar o aplicativo (PyInstaller, sem testes)
         id: build
