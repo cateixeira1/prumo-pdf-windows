@@ -9,9 +9,9 @@ Resumo:
 - Cada cofre tem uma identidade de troca: um par X25519 (para receber) e um par Ed25519 (para assinar).
   As chaves privadas e a lista de parceiros ficam guardadas dentro do próprio cofre (quem chama este módulo
   é que sela e abre esse registro com a chave do cofre; aqui só há o formato).
-- Pareamento: cada app mostra o seu cartão (app, id do cofre e as duas chaves públicas). Os dois apps
-  calculam o mesmo código de conferência a partir dos dois cartões; o usuário confirma que é igual nas duas
-  telas. Se alguém trocar um cartão no caminho, os códigos ficam diferentes.
+- Pareamento: cada app mostra o seu cartão (app, id do cofre e as duas chaves públicas). Os dois apps mostram
+  a impressão de cada um dos dois cartões (pairing_code); o usuário confirma que é igual nas duas telas. Se
+  alguém trocar um cartão no caminho, as impressões ficam diferentes.
 - Envelope: chave de arquivo aleatória; o conteúdo vai em blocos de 1 MiB com AES-256-GCM, exatamente como
   nos cofres; a chave de arquivo vai embrulhada por HPKE (RFC 9180, modo base, DHKEM(X25519, HKDF-SHA256),
   HKDF-SHA256, AES-256-GCM) para a chave pública do destinatário; o cabeçalho é assinado (Ed25519) pelo
@@ -34,7 +34,7 @@ CHUNK = 1024 * 1024
 TAG = 16
 MAX_META = 1024 * 1024
 HPKE_INFO = b"envelope-color v1"
-PAIRING_LABEL = b"pareamento-color v1"
+FINGERPRINT_LABEL = b"cartao-color v1 impressao"
 CARD_FORMAT = "cartao-color"
 IDENTITY_FORMAT = "troca-color"
 VERSION = 1
@@ -42,6 +42,7 @@ APPS = {"prumo": "Prumo PDF", "gotit": "Got It!"}
 # Extensão pelo destino: o Windows (e o iPhone) sabem que app abre o envelope.
 EXT_FOR = {"prumo": ".prumoenv", "gotit": ".gotitenv"}
 MAX_PARTNERS = 64
+MAX_CONTENT = 1 << 30           # 1 GiB, o mesmo limite de PDF do Got It! (assets.MAX_FILE_BYTES)
 
 # magia, cofre remetente, cofre destinatário, id do arquivo, tamanho do bloco, HPKE (enc 32 + chave cifrada 48),
 # assinatura, tamanho dos metadados cifrados, nonce dos metadados
@@ -146,12 +147,22 @@ def card_to_bytes(card: dict) -> bytes:
     return _canon(check_card(card))
 
 
-def pairing_code(card_a: dict, card_b: dict) -> str:
-    """Código de conferência dos dois cartões, igual nos dois apps: 24 algarismos em 6 grupos de 4."""
-    parts = sorted([card_to_bytes(card_a), card_to_bytes(card_b)])
-    digest = hashlib.sha256(PAIRING_LABEL + b"\n" + parts[0] + b"\n" + parts[1]).digest()
+def card_fingerprint(card: dict) -> str:
+    """Impressão de um cartão: 24 algarismos (cerca de 80 bits) em 6 grupos de 4."""
+    digest = hashlib.sha256(FINGERPRINT_LABEL + b"\n" + card_to_bytes(card)).digest()
     digits = str(int.from_bytes(digest[:16], "big") % 10 ** 24).zfill(24)
     return " ".join(digits[i:i + 4] for i in range(0, 24, 4))
+
+
+def pairing_code(card_a: dict, card_b: dict) -> str:
+    """
+    Código de conferência, igual nos dois apps: a impressão de cada um dos dois cartões, em ordem, uma por linha
+    (48 algarismos). Cada linha depende de um cartão só. Para enganar a conferência, quem trocar os cartões no
+    caminho precisa achar um cartão com a mesma impressão de um cartão verdadeiro (segunda pré-imagem, cerca de
+    2^80 tentativas), e não só dois cartões falsos que se combinem (colisão, cerca de 2^40), como acontecia com
+    um código só calculado dos dois cartões juntos.
+    """
+    return "\n".join(sorted([card_fingerprint(card_a), card_fingerprint(card_b)]))
 
 
 # --- Identidade de troca -------------------------------------------------------------------------------
@@ -233,43 +244,51 @@ class Identity:
 
 @dataclass
 class Opened:
-    data: bytes
+    data: bytearray       # decifrado direto aqui, sem segunda cópia
     meta: dict
     sender: dict          # o cartão do parceiro que mandou
 
 
-def seal_envelope(data, meta: dict, sender: Identity, sender_card: dict, recipient_card: dict,
-         *, _file_key: bytes | None = None, _file_id: bytes | None = None, _meta_nonce: bytes | None = None,
-         _hpke=None) -> bytes:
-    """Conteúdo → envelope inteiro (bytes), para o cofre do cartão `recipient_card`."""
+def seal_envelope_to(out, data, meta: dict, sender: Identity, sender_card: dict, recipient_card: dict) -> None:
+    """Conteúdo → envelope, gravado aos blocos em `out` (um arquivo aberto em modo binário)."""
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
     sender_card, recipient_card = check_card(sender_card), check_card(recipient_card)
+    view = memoryview(data)
+    if len(view) > MAX_CONTENT:
+        raise EnvelopeError("O documento é grande demais para um envio cifrado (até 1 GB).")
     meta = dict(meta)
-    meta.setdefault("sha256", hashlib.sha256(bytes(data)).hexdigest())
+    meta.setdefault("sha256", hashlib.sha256(view).hexdigest())
     meta.setdefault("sent", int(time.time()))
-    file_key = _file_key or os.urandom(32)
-    file_id = _file_id or os.urandom(16)
+    file_key = os.urandom(32)
+    file_id = os.urandom(16)
     prefix = MAGIC + _vault_bytes(sender_card["vault_id"]) + _vault_bytes(recipient_card["vault_id"]) + file_id \
         + struct.pack("<I", CHUNK)
     assert len(prefix) == _HPKE_BOUND
     recipient_key = X25519PublicKey.from_public_bytes(_unb64(recipient_card["kx"], 32))
-    wrapped = (_hpke or _suite().encrypt)(file_key, recipient_key, info=HPKE_INFO + prefix)
+    wrapped = _suite().encrypt(file_key, recipient_key, info=HPKE_INFO + prefix)
     if len(wrapped) != 80:
         raise EnvelopeError("Falha ao cifrar o envio.")
     signature = sender._sig().sign(prefix + wrapped)
     meta_json = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(meta_json) + TAG > MAX_META:
         raise EnvelopeError("Os dados do envio são grandes demais.")
-    meta_nonce = _meta_nonce or os.urandom(12)
+    meta_nonce = os.urandom(12)
     head = prefix + wrapped + signature + struct.pack("<I", len(meta_json) + TAG) + meta_nonce
     assert len(head) == HEAD_SIZE
     aes = _aesgcm(file_key)
-    out = [head, aes.encrypt(meta_nonce, meta_json, head)]
-    view = memoryview(bytes(data))
+    out.write(head)
+    out.write(aes.encrypt(meta_nonce, meta_json, head))
     n = max(1, -(-len(view) // CHUNK))
     for i in range(n):
-        out.append(aes.encrypt(_chunk_nonce(i, i == n - 1), bytes(view[i * CHUNK:(i + 1) * CHUNK]), file_id))
-    return b"".join(out)
+        out.write(aes.encrypt(_chunk_nonce(i, i == n - 1), bytes(view[i * CHUNK:(i + 1) * CHUNK]), file_id))
+
+
+def seal_envelope(data, meta: dict, sender: Identity, sender_card: dict, recipient_card: dict) -> bytes:
+    """Conteúdo → envelope inteiro (bytes). Para documentos grandes, use seal_envelope_to com um arquivo."""
+    import io
+    buf = io.BytesIO()
+    seal_envelope_to(buf, data, meta, sender, sender_card, recipient_card)
+    return buf.getvalue()
 
 
 def is_envelope(data_or_path) -> bool:
@@ -292,16 +311,29 @@ def peek(blob) -> tuple[str, str]:
 
 def open_envelope(blob, me: Identity, my_vault_id: str) -> Opened:
     """Envelope (bytes) → conteúdo, metadados e o parceiro que mandou. Recusa qualquer alteração."""
+    import io
+    blob = bytes(blob) if not isinstance(blob, (bytes, bytearray)) else blob
+    return open_envelope_from(io.BytesIO(blob), len(blob), me, my_vault_id)
+
+
+def open_envelope_file(path, me: Identity, my_vault_id: str) -> Opened:
+    """Envelope num arquivo → como open_envelope, lendo aos blocos (só o conteúdo decifrado fica na memória)."""
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        return open_envelope_from(f, size, me, my_vault_id)
+
+
+def open_envelope_from(f, size: int, me: Identity, my_vault_id: str) -> Opened:
     from cryptography.exceptions import InvalidSignature, InvalidTag
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    blob = memoryview(blob)
-    if len(blob) < 8 or bytes(blob[:8]) != MAGIC:
-        if len(blob) >= 7 and bytes(blob[:7]) == MAGIC[:7]:
+    first = f.read(HEAD_SIZE)
+    if len(first) < 8 or first[:8] != MAGIC:
+        if len(first) >= 7 and first[:7] == MAGIC[:7]:
             raise EnvelopeError("Este envio foi feito por uma versão mais nova do app. Atualize este app.")
         raise NotEnvelope()
-    if len(blob) < HEAD_SIZE:
+    if len(first) < HEAD_SIZE:
         raise EnvelopeDamaged()
-    head = bytes(blob[:HEAD_SIZE])
+    head = bytes(first)
     _m, frm, to, file_id, chunk, wrapped, signature, meta_len, meta_nonce = _HEAD.unpack(head)
     if to != _vault_bytes(my_vault_id):
         raise NotForThisVault()
@@ -312,8 +344,15 @@ def open_envelope(blob, me: Identity, my_vault_id: str) -> Opened:
             break
     if sender is None:
         raise UnknownSender()
-    if chunk != CHUNK or not TAG <= meta_len <= MAX_META or HEAD_SIZE + meta_len > len(blob):
+    body_len = size - HEAD_SIZE - meta_len
+    if chunk != CHUNK or not TAG <= meta_len <= MAX_META or body_len < TAG:
         raise EnvelopeDamaged()
+    n = -(-body_len // (CHUNK + TAG))
+    plain_len = body_len - n * TAG
+    if plain_len < 0 or (body_len % (CHUNK + TAG)) and (body_len % (CHUNK + TAG)) < TAG:
+        raise EnvelopeDamaged()
+    if plain_len > MAX_CONTENT:
+        raise EnvelopeError("O envio cifrado é grande demais (até 1 GB).")
     try:
         Ed25519PublicKey.from_public_bytes(_unb64(sender["sig"], 32)).verify(signature, head[:_SIGNED])
     except InvalidSignature:
@@ -324,18 +363,25 @@ def open_envelope(blob, me: Identity, my_vault_id: str) -> Opened:
         if len(file_key) != 32:
             raise EnvelopeDamaged()
         aes = _aesgcm(file_key)
-        meta_raw = aes.decrypt(meta_nonce, bytes(blob[HEAD_SIZE:HEAD_SIZE + meta_len]), head)
-        body = blob[HEAD_SIZE + meta_len:]
-        n = max(1, -(-len(body) // (CHUNK + TAG)))
-        parts = []
+        meta_ct = f.read(meta_len)
+        if len(meta_ct) != meta_len:
+            raise EnvelopeDamaged()
+        meta_raw = aes.decrypt(meta_nonce, meta_ct, head)
+        data = bytearray(plain_len)
+        h = hashlib.sha256()
+        pos = 0
         for i in range(n):
-            piece = body[i * (CHUNK + TAG):(i + 1) * (CHUNK + TAG)]
+            piece = f.read(CHUNK + TAG)
             if len(piece) < TAG:
                 raise EnvelopeDamaged()
-            parts.append(aes.decrypt(_chunk_nonce(i, i == n - 1), bytes(piece), file_id))
+            part = aes.decrypt(_chunk_nonce(i, i == n - 1), piece, file_id)
+            data[pos:pos + len(part)] = part
+            h.update(part)
+            pos += len(part)
+        if pos != plain_len or f.read(1):
+            raise EnvelopeDamaged()
     except (InvalidTag, ValueError):
         raise EnvelopeDamaged() from None
-    data = b"".join(parts)
     try:
         meta = json.loads(meta_raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -343,7 +389,7 @@ def open_envelope(blob, me: Identity, my_vault_id: str) -> Opened:
     if not isinstance(meta, dict):
         raise EnvelopeDamaged()
     want = meta.get("sha256")
-    if isinstance(want, str) and want != hashlib.sha256(data).hexdigest():
+    if isinstance(want, str) and want != h.hexdigest():
         raise EnvelopeDamaged()
     return Opened(data, meta, dict(sender))
 

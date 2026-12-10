@@ -78,6 +78,40 @@ def test_round_trip_and_every_change_is_refused():
         E.open_envelope(b"%PDF-1.7", b, vb)
 
 
+def test_pairing_code_is_one_fingerprint_per_card():
+    """X-2 da auditoria: cada linha do código depende de um cartão só (trocar um cartão muda a linha dele)."""
+    a, b, ca, cb, va, vb = _pair()
+    code = E.pairing_code(ca, cb)
+    assert code == E.pairing_code(cb, ca)
+    lines = code.split("\n")
+    assert len(lines) == 2 and set(lines) == {E.card_fingerprint(ca), E.card_fingerprint(cb)}
+    assert all(len(line.replace(" ", "")) == 24 for line in lines)
+    fake = E.Identity.new().card("prumo", vb)                # mesmo cofre, chaves trocadas
+    assert E.card_fingerprint(ca) in E.pairing_code(ca, fake) and E.card_fingerprint(cb) not in E.pairing_code(ca, fake)
+
+
+def test_big_envelopes_are_read_in_blocks_and_limited(tmp_path, monkeypatch):
+    """X-3 da auditoria: o envio é lido aos blocos do arquivo, e acima do limite é recusado sem decifrar."""
+    a, b, ca, cb, va, vb = _pair()
+    data = bytes(range(256)) * (3 * E.CHUNK // 256) + b"fim"
+    f = tmp_path / "x.prumoenv"
+    with open(f, "wb") as out:
+        E.seal_envelope_to(out, data, {"name": "x.pdf"}, a, ca, cb)
+    assert E.open_envelope_file(f, b, vb).data == data
+    raw = f.read_bytes()
+    (tmp_path / "curto").write_bytes(raw[:-1])
+    with pytest.raises(E.EnvelopeDamaged):
+        E.open_envelope_file(tmp_path / "curto", b, vb)
+    (tmp_path / "longo").write_bytes(raw + b"x" * 20)
+    with pytest.raises(E.EnvelopeDamaged):
+        E.open_envelope_file(tmp_path / "longo", b, vb)
+    monkeypatch.setattr(E, "MAX_CONTENT", 2 * E.CHUNK)
+    with pytest.raises(E.EnvelopeError):
+        E.open_envelope_file(f, b, vb)
+    with pytest.raises(E.EnvelopeError):
+        E.seal_envelope(data, {"name": "x.pdf"}, a, ca, cb)
+
+
 def test_identity_survives_saving_and_cards_are_checked():
     a, b, ca, cb, va, vb = _pair()
     again = E.Identity.from_bytes(a.to_bytes())
