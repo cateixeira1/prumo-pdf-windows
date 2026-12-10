@@ -1,0 +1,56 @@
+{
+ "descricao": "Vetores do Envelope Color v1 (gerados pelo envelope.py; conferidos no Got It! e no Prumo, Windows e iPhone).",
+ "gotit": {
+  "vault_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "identity": "eyJmb3JtYXQiOiJ0cm9jYS1jb2xvciIsImt4Ijoic0kyaVh5ckI0UWhwMDFUa3FWMStUY0ExMHdKT013RW5qaEVtcFExTGYzWT0iLCJwYXJ0bmVycyI6W3siYXBwIjoicHJ1bW8iLCJmb3JtYXQiOiJjYXJ0YW8tY29sb3IiLCJreCI6ImIyVGxESlNrRHluWjV6MGFVN3luQTQ4V09iVHdEeE5JUTc3WnN3anFvUWc9IiwicGFpcmVkIjoxNzk2OTAwMDAwLCJzaWciOiIvY0xmL0ozN2ZHdDhkQUpkWmt2MjJRZ0NubGdlQWMyVStkVzZneG9kWURNPSIsInZhdWx0X2lkIjoiMDAxMTIyMzM0NDU1NjY3Nzg4OTlhYWJiY2NkZGVlZmYiLCJ2ZXJzaW9uIjoxfV0sInNpZyI6IjZrV0NBNTV5Um5hOGJ6RFhRbGFTeVI4RVhjeEw4U2ZmOVB4bUlTRXVKeW89IiwidmVyc2lvbiI6MX0=",
+  "card": {
+   "format": "cartao-color",
+   "version": 1,
+   "app": "gotit",
+   "vault_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "kx": "1I3Adna68P3KCI0O2/adCmhJ36lZmEppgvx5VV8HSzw=",
+   "sig": "yLUNzQks3JsDW8RsEt8h+Ei0q+4R8sPgWLlidl27Sk0="
+  }
+ },
+ "prumo": {
+  "vault_id": "00112233445566778899aabbccddeeff",
+  "identity": "eyJmb3JtYXQiOiJ0cm9jYS1jb2xvciIsImt4IjoiT0tmMVBDUnVlMVV5MTZzcXFESmpXN3Z1cmRqMmhCYVF1WDdCNE5teGZtdz0iLCJwYXJ0bmVycyI6W3siYXBwIjoiZ290aXQiLCJmb3JtYXQiOiJjYXJ0YW8tY29sb3IiLCJreCI6IjFJM0FkbmE2OFAzS0NJME8yL2FkQ21oSjM2bFptRXBwZ3Z4NVZWOEhTenc9IiwicGFpcmVkIjoxNzk2OTAwMDAwLCJzaWciOiJ5TFVOelFrczNKc0RXOFJzRXQ4aCtFaTBxKzRSOHNQZ1dMbGlkbDI3U2swPSIsInZhdWx0X2lkIjoiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCJ2ZXJzaW9uIjoxfV0sInNpZyI6IjFUTVFxMVFqY012ck5uWHZ3c0k0c1pzbVFRUHFLS2VERkZ6NnF4d01Tb2s9IiwidmVyc2lvbiI6MX0=",
+  "card": {
+   "format": "cartao-color",
+   "version": 1,
+   "app": "prumo",
+   "vault_id": "00112233445566778899aabbccddeeff",
+   "kx": "b2TlDJSkDynZ5z0aU7ynA48WObTwDxNIQ77ZswjqoQg=",
+   "sig": "/cLf/J37fGt8dAJdZkv22QgCnlgeAc2U+dW6gxodYDM="
+  }
+ },
+ "pairing_code": "9355 9521 9650 7755 7634 0797",
+ "envelopes": [
+  {
+   "file": "gotit-para-prumo.bin",
+   "to": "prumo",
+   "sha256": "5c552b3cb24ce48cdddbc3ffc5bc53ddfc557b33d4a9ec5422861e0ef9b14311",
+   "meta": {
+    "name": "Ata da reunião.pdf",
+    "kind": "pdf",
+    "from_app": "gotit",
+    "from_version": "0.5.0",
+    "sent": 1796900000,
+    "sha256": "5c552b3cb24ce48cdddbc3ffc5bc53ddfc557b33d4a9ec5422861e0ef9b14311"
+   }
+  },
+  {
+   "file": "prumo-para-gotit.bin",
+   "to": "gotit",
+   "sha256": "bcc3e7a60facdf1f13f0415a466a1449f91ed877dc8fe7e6cdf7d4b3adf42b29",
+   "meta": {
+    "name": "Contrato.pdf",
+    "kind": "pdf",
+    "from_app": "prumo",
+    "from_version": "1.23.0",
+    "sent": 1796900000,
+    "sha256": "bcc3e7a60facdf1f13f0415a466a1449f91ed877dc8fe7e6cdf7d4b3adf42b29"
+   }
+  }
+ ]
+}

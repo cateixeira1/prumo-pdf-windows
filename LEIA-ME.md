@@ -89,6 +89,14 @@ Em **Ajustes › Escolher nuvem**, escolha onde guardar os PDFs. O Prumo usa uma
 - **Google Drive, OneDrive, Dropbox**: funcionam como backup e para sincronizar entre computadores. No iPhone, o Google Drive e o OneDrive não deixam outros apps usarem pastas deles; o Dropbox depende do app dele.
 - Favoritos e a ligação com as cópias de OCR vão junto (arquivo oculto `.prumo\library.json`). Se os dois aparelhos mudarem ao mesmo tempo, o Prumo junta as mudanças.
 
+### Envios cifrados com o Got It!
+
+Com o cofre ligado nos dois apps, o Prumo e o Got It! trocam PDFs cifrados (formato em `docs/envelope-color-v1.md`).
+
+1. Uma vez só: em **Ajustes › Cofre › Conectar ao Got It!** no Prumo e em **Ajustes › Segurança › Conectar ao Prumo PDF** no Got It!. Os dois mostram o mesmo código de 24 algarismos; confirme só se for igual.
+2. Para mandar: **Compartilhar › Enviar ao Got It! (cifrado)**. O envio fica em `Documentos\Color Software\Envios cifrados` e só o cofre do Got It! conectado abre.
+3. Um envio do Got It! (`.prumoenv`) aberto no Prumo entra direto na biblioteca, cifrado, e o arquivo do envio é apagado.
+
 ### Esqueci a senha do Prumo
 
 Por segurança, não há como ver a senha. Para desfazer o bloqueio, feche o Prumo, abra o **Prompt de Comando** (menu Iniciar › digite “cmd”) e rode:

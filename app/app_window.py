@@ -1037,6 +1037,18 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
         open_paths, convert_paths = self._confirm_network_paths(open_paths, convert_paths)
+        import exchange_ui
+        envelopes = [p for p in open_paths if exchange_ui.is_envelope(p)]
+        if envelopes:
+            # 1.23.0: envio cifrado do Got It!: entra na biblioteca pelo cofre (nunca como PDF solto)
+            open_paths = [p for p in open_paths if p not in envelopes]
+            got = exchange_ui.receive(self, envelopes)
+            if got and not open_paths and not convert_paths:
+                if len(got) == 1:
+                    self.read(got[0])
+                else:
+                    self.toast(trf("{} PDFs recebidos do Got It! (Sem pasta).", len(got)))
+                return
         pdfs = [Path(p) for p in open_paths if str(p).lower().endswith(".pdf") and Path(p).is_file()]
         others = [Path(p) for p in list(open_paths) + list(convert_paths)
                   if convert.is_convertible(p) and Path(p).is_file()]

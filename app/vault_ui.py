@@ -477,9 +477,19 @@ def vault_section(app, c, SectionTitle, small_button, status_row) -> None:
                                              "deste computador."))
     row = QHBoxLayout()
     if on:
+        import exchange_ui
+        linked = exchange_ui.status_text(app)
+        if linked:
+            card.lay.addWidget(Label(linked, 13, 400, "secondary"))
         row.addWidget(small_button("Mudar senha do cofre…", lambda: change_password(app)))
         row.addWidget(small_button("Nova chave de recuperação…", lambda: new_recovery_key(app)))
         row.addWidget(small_button("Desligar o cofre…", lambda: disable_vault(app) and app.refresh_settings(), "red"))
+        # 1.23.0: envios cifrados com o Got It! (exchange_ui.py)
+        link_row = QHBoxLayout()
+        link_row.addWidget(small_button("Conectar ao Got It!…",
+                                        lambda: (exchange_ui.connect(app), app.refresh_settings())))
+        link_row.addStretch(1)
+        card.lay.addLayout(link_row)
     else:
         row.addWidget(small_button("Ligar o cofre…", lambda: enable_vault(app) and app.refresh_settings()))
     card.lay.addWidget(Label(

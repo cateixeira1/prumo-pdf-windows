@@ -99,3 +99,9 @@ senha de conferencia
 senha de conferencia do cofre
 Arial
 Liberation Sans
+# Envios cifrados com o Got It! (1.23.0): nome do outro app, nome de pasta e nomes internos
+Got It!
+Envios cifrados
+Identity
+cartao-{}.json
+vault_id

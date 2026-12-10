@@ -11,5 +11,5 @@ pillow-heif>=0.18      # fotos HEIC do iPhone
 onnxruntime>=1.20        # correção de páginas curvas (modelo UVDoc, roda no computador)
 numpy>=1.26
 pyhanko==0.38.0          # assinatura digital de PDF (PAdES), licença MIT
-cryptography>=44        # cofre: AES-GCM, HKDF e Argon2id (Argon2id chegou na 44)
+cryptography>=48        # cofre: AES-GCM, HKDF e Argon2id; envios ao Got It!: HPKE (chegou na 48)
 tzdata>=2024.1           # fuso horário no Windows (usado pelo pyHanko)

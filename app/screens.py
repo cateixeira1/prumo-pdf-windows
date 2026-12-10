@@ -92,6 +92,8 @@ class Actions:
         ]
         if one:
             options.append(("Abrir no leitor de PDF", "default", "open"))
+        if self.lib.vault is not None:
+            options.append(("Enviar ao Got It! (cifrado)", "default", "send"))
         idx = action_sheet(self.app, "Compartilhar",
                            "“Copiar” coloca o arquivo na área de transferência: depois é só colar (Ctrl+V) "
                            "no WhatsApp, no e-mail ou em outra pasta.", options)
@@ -103,8 +105,11 @@ class Actions:
             self.app.export_copies(items)
         elif idx == 2:
             self.app.reveal(items[0].path)
-        elif idx == 3:
+        elif idx is not None and options[idx][2] == "open":
             self.app.open_external(items[0])
+        elif idx is not None and options[idx][2] == "send":
+            import exchange_ui
+            exchange_ui.send(self.app, items)
 
     def ocr(self, item):
         self.app.start_ocr(item)

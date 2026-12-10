@@ -857,6 +857,29 @@ class Library:
         self.reload()
         return [i for i in (self.item_by_path(r) for r in rels) if i]
 
+    def import_bytes(self, data: bytes, name: str, folder: str = "", meta: dict | None = None,
+                     zone: str | None = None) -> PDFItem | None:
+        """
+        Um PDF que chegou na memória (1.23.0: envio cifrado do Got It!) entra na biblioteca sem passar pelo disco
+        em texto claro quando o cofre está ligado. `name` já vem limpo (envelope.safe_name).
+        """
+        import vault as _vault
+        dest = self.unique_path(folder, Path(name).stem or "Documento")
+        if self.vault is not None and dest.suffix.lower() == _vault.EXT:
+            now = int(time.time())
+            m = {"name": name, "modified": now, "added": now, **(meta or {})}
+            if zone:
+                m["zone"] = zone
+            payload = self.vault.seal(data, m)
+        else:
+            payload = bytes(data)
+        tmp = dest.with_name(dest.name + ".part")
+        tmp.write_bytes(payload)
+        os.replace(tmp, dest)
+        winsys.write_zone(dest, zone)
+        self.reload()
+        return self.item_by_path(self.rel_of(dest))
+
     def contains(self, path: Path) -> bool:
         """O arquivo está dentro da pasta da biblioteca?"""
         try:
@@ -1064,6 +1087,8 @@ class Library:
         if old_meta != self.meta_file:
             old_meta.unlink(missing_ok=True)
         v.keyfile.unlink(missing_ok=True)
+        # 1.23.0: as conexões com o Got It! (chaves de troca) só valem com o cofre
+        (self.meta_dir / "troca.prumo").unlink(missing_ok=True)
         self.reload()
         return done
 

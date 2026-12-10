@@ -2,7 +2,7 @@
 ; Gerado pelo build.ps1. O motor de OCR (Tesseract) vai dentro da pasta do aplicativo ({app}\tesseract).
 
 #define AppName "Prumo PDF"
-#define AppVersion "1.22.0"
+#define AppVersion "1.23.0"
 #define AppExe "PrumoPDF.exe"
 
 [Setup]
@@ -58,6 +58,11 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 Root: HKA; Subkey: "Software\Prumo\PrumoPDF\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Prumo PDF"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Prumo\PrumoPDF\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PDF e OCR no seu computador"
 Root: HKA; Subkey: "Software\Prumo\PrumoPDF\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "PrumoPDF.Document"
+; 1.23.0: envio cifrado do Got It! (.prumoenv) abre no Prumo, que guarda o PDF no cofre.
+Root: HKA; Subkey: "Software\Classes\.prumoenv"; ValueType: string; ValueName: ""; ValueData: "PrumoPDF.Envelope"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\PrumoPDF.Envelope"; ValueType: string; ValueName: ""; ValueData: "Envio cifrado para o Prumo PDF"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\PrumoPDF.Envelope\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\PrumoPDF.Envelope\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
 ; Botão direito > "Converter em PDF com o Prumo" em fotos, Word, Excel, PowerPoint e texto.
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.jpg\shell\PrumoConvert"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Converter em PDF com o Prumo"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.jpg\shell\PrumoConvert"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe},0"

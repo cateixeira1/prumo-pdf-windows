@@ -49,6 +49,15 @@
             <uap:DisplayName>Documento PDF (Prumo PDF)</uap:DisplayName>
           </uap:FileTypeAssociation>
         </uap:Extension>
+        <!-- 1.23.0: envio cifrado do Got It! para o cofre do Prumo (Envelope Color v1, app/envelope.py). -->
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="prumoenv">
+            <uap:SupportedFileTypes>
+              <uap:FileType>.prumoenv</uap:FileType>
+            </uap:SupportedFileTypes>
+            <uap:DisplayName>Envio cifrado para o Prumo PDF</uap:DisplayName>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
         <!-- “Converter em PDF com o Prumo” no menu do Explorador, para os mesmos tipos que o instalador antigo
              gravava no registro (build/PrumoPDF.iss). Abrir um desses arquivos com o Prumo também converte. -->
         <uap:Extension Category="windows.fileTypeAssociation">
