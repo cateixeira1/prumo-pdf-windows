@@ -49,10 +49,16 @@ O que um app mostra ao outro para conectar (JSON canônico):
  "kx": "<32 bytes, X25519 pública>", "sig": "<32 bytes, Ed25519 pública>"}
 ```
 
-Código de conferência: SHA-256(`pareamento-color v1` ‖ `\n` ‖ menor cartão ‖ `\n` ‖ maior cartão), com os dois
-cartões em JSON canônico ordenados como bytes; os 16 primeiros bytes como inteiro sem sinal (big-endian),
-módulo 10²⁴, em 24 algarismos (zeros à esquerda), em 6 grupos de 4 separados por espaço. Os dois apps mostram
-o código e o parceiro só é guardado depois de o usuário confirmar que é igual nas duas telas.
+Impressão de um cartão: SHA-256(`cartao-color v1 impressao` ‖ `\n` ‖ cartão em JSON canônico); os 16 primeiros
+bytes como inteiro sem sinal (big-endian), módulo 10²⁴, em 24 algarismos (zeros à esquerda), em 6 grupos de 4
+separados por espaço.
+
+Código de conferência: as impressões dos dois cartões, em ordem crescente (como texto), uma por linha (48
+algarismos). Os dois apps mostram o código e o parceiro só é guardado depois de o usuário confirmar que é igual
+nas duas telas. Cada linha depende de um cartão só: para passar pela conferência, quem trocar os cartões no
+caminho precisa de um cartão com a mesma impressão de um cartão verdadeiro (segunda pré-imagem, cerca de 2^80
+tentativas). Um código único calculado dos dois cartões juntos exigiria só uma colisão (cerca de 2^40), porque o
+atacante escolhe um cartão falso de cada lado (achado X-2 da auditoria de dezembro de 2026).
 
 ## Arquivo de envelope
 
@@ -77,6 +83,8 @@ Extensão pelo destino: `.prumoenv` (abre no Prumo PDF) e `.gotitenv` (abre no G
 - Metadados: JSON cifrado com a chave do arquivo, dados autenticados = bytes 0–219. Campos: `name` (nome do
   arquivo, só o nome), `kind` (`pdf`), `from_app`, `from_version`, `sent` (segundos desde 1970), `sha256` (do
   conteúdo) e `zone` (texto do Zone.Identifier, opcional).
+- Conteúdo: até 1 GiB (o limite de PDF do Got It!). Quem abre lê o arquivo aos blocos e recusa, antes de
+  decifrar, envelope cujo tamanho daria mais que isso (achado X-3 da auditoria).
 - Blocos: como nos dois cofres. Cada bloco de até 1 MiB = AES-256-GCM(chave do arquivo, nonce, bloco, dados
   autenticados = id do arquivo), nonce = número do bloco (8 bytes, big-endian) ‖ 00 00 00 ‖ 01 no último bloco
   (00 nos outros). Sempre há pelo menos um bloco.

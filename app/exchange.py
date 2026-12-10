@@ -22,7 +22,8 @@ from pathlib import Path
 import envelope
 
 FOLDER_NAME = "Envios cifrados"
-MAX_ENVELOPE = 4 * 1024 ** 3          # 4 GiB: acima disso, não é um envio de documento
+# 1 GiB de documento + cabeçalho, metadados e etiquetas dos blocos: acima disso, é recusado sem ler
+MAX_ENVELOPE = envelope.MAX_CONTENT + envelope.HEAD_SIZE + envelope.MAX_META + 1024 * envelope.TAG + 1024
 
 
 def documents_dir() -> Path:
@@ -122,12 +123,11 @@ class Exchange:
         return max(found, key=lambda p: p.get("paired", 0)) if found else None
 
     # --- envio e recebimento ---
-    def send(self, data: bytes, name: str, peer_card: dict, meta: dict | None = None) -> Path:
-        """Grava o envelope na pasta de troca (nunca por cima de outro) e devolve o caminho."""
+    def send(self, data, name: str, peer_card: dict, meta: dict | None = None) -> Path:
+        """Grava o envelope na pasta de troca, aos blocos (nunca por cima de outro), e devolve o caminho."""
         peer_card = envelope.check_card(peer_card)
         name = envelope.safe_name(name)
         m = {"name": name, "kind": "pdf", "from_app": self.app, **(meta or {})}
-        blob = envelope.seal_envelope(data, m, self.identity, self.my_card(), peer_card)
         self.folder.mkdir(parents=True, exist_ok=True)
         stem, ext = Path(name).stem or "Documento", envelope.EXT_FOR[peer_card["app"]]
         dest = self.folder / f"{stem}{ext}"
@@ -136,15 +136,20 @@ class Exchange:
             dest = self.folder / f"{stem} ({n}){ext}"
             n += 1
         tmp = dest.with_name(dest.name + ".part")
-        tmp.write_bytes(blob)
-        os.replace(tmp, dest)
+        try:
+            with open(tmp, "wb") as f:
+                envelope.seal_envelope_to(f, data, m, self.identity, self.my_card(), peer_card)
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
         return dest
 
     def receive(self, path) -> envelope.Opened:
+        """Abre o envelope lendo aos blocos: na memória fica só o documento decifrado (até 1 GiB)."""
         path = Path(path)
         if path.stat().st_size > MAX_ENVELOPE:
-            raise envelope.EnvelopeDamaged()
-        return envelope.open_envelope(path.read_bytes(), self.identity, self.vault_id)
+            raise envelope.EnvelopeError("O envio cifrado é grande demais (até 1 GB).")
+        return envelope.open_envelope_file(path, self.identity, self.vault_id)
 
 
 def is_envelope_path(path) -> bool:
