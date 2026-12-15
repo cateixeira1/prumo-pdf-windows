@@ -169,11 +169,16 @@ Remove-Item $tessDest -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $tessDest | Out-Null
 Get-ChildItem $tessSrc -Force | Where-Object { $_.Name -notin @("tessdata", "doc") -and $_.Name -notlike "unins*" } |
     ForEach-Object { Copy-Item $_.FullName $tessDest -Recurse -Force }
-# O Prumo só chama o tesseract.exe. As bibliotecas (.dll) permanecem todas, para não arriscar.
+# O Prumo só chama o tesseract.exe.
 Get-ChildItem $tessDest -Filter *.exe | Where-Object { $_.Name -ne "tesseract.exe" } | ForEach-Object {
     Write-Host ("  fora do pacote: {0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB))
     Remove-Item $_.FullName -Force
 }
+# 1.24.0: ficam só as DLLs que o tesseract.exe carrega (as outras são das ferramentas de treinamento) e sai a
+# informação de depuração (97 MB da libtesseract-5.dll). Código e dados ficam idênticos; a conferência abaixo
+# roda o motor e o OCR do pacote.
+& $Py build\slim_tesseract.py $tessDest
+if ($LASTEXITCODE -ne 0) { Fail "Falha ao enxugar o motor de OCR." }
 # a biblioteca de execução do Visual C++, caso o computador não tenha
 foreach ($dll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
     $src = Join-Path $Root "dist\PrumoPDF\_internal\$dll"
