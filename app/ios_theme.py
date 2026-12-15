@@ -280,8 +280,9 @@ GLYPHS = {
 
 
 def svg(name: str, color: QColor | str, stroke: float = 1.9) -> str:
+    """Ícone pelo nome. Nome que não existe vira ícone vazio (1.23.3): um ícone faltando derrubava o app inteiro."""
     c = color.name() if isinstance(color, QColor) else color
-    body = GLYPHS[name].replace("#FG", c)
+    body = GLYPHS.get(name, "").replace("#FG", c)
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{c}" '
             f'stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>')
 
@@ -303,9 +304,11 @@ def glyph_icon(name: str, color: QColor | None = None, size: int = 20) -> QIcon:
     pm = QPixmap(size * 3, size * 3)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    paint_glyph(p, QRectF(0, 0, size * 3, size * 3), name, color)
-    p.end()
+    try:
+        p.setRenderHint(QPainter.Antialiasing)
+        paint_glyph(p, QRectF(0, 0, size * 3, size * 3), name, color)
+    finally:
+        p.end()       # sem o end(), o pixmap é destruído com o desenho aberto e o Qt derruba o app
     pm.setDevicePixelRatio(3.0)
     return QIcon(pm)
 

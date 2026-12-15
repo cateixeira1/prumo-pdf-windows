@@ -85,29 +85,35 @@ class Actions:
         if not items:
             return
         one = len(items) == 1
+        # (texto, papel, ícone) e, à parte, o que cada opção faz. Até a 1.23.2 o ícone servia também de chave, e o
+        # "send" do Got It! não existia entre os ícones: com o cofre ligado, desenhar a lista quebrava o app.
         options = [
             (trn(len(items), "Copiar arquivo", "Copiar {} arquivos"), "default", "copy"),
             ("Exportar cópia para…", "default", "export"),
             ("Mostrar no Explorador", "default", "explorer"),
         ]
+        keys = ["copy", "export", "explorer"]
         if one:
             options.append(("Abrir no leitor de PDF", "default", "open"))
+            keys.append("open")
         if self.lib.vault is not None:
-            options.append(("Enviar ao Got It! (cifrado)", "default", "send"))
+            options.append(("Enviar ao Got It! (cifrado)", "default", "lock"))
+            keys.append("send")
         idx = action_sheet(self.app, "Compartilhar",
                            "“Copiar” coloca o arquivo na área de transferência: depois é só colar (Ctrl+V) "
                            "no WhatsApp, no e-mail ou em outra pasta.", options)
-        if idx == 0:
+        key = keys[idx] if idx is not None else None
+        if key == "copy":
             self.app.copy_files([i.path for i in items])
             self.app.toast(trn(len(items), "Arquivo copiado. Cole com Ctrl+V onde quiser.",
                                "{} arquivos copiados. Cole com Ctrl+V onde quiser."))
-        elif idx == 1:
+        elif key == "export":
             self.app.export_copies(items)
-        elif idx == 2:
+        elif key == "explorer":
             self.app.reveal(items[0].path)
-        elif idx is not None and options[idx][2] == "open":
+        elif key == "open":
             self.app.open_external(items[0])
-        elif idx is not None and options[idx][2] == "send":
+        elif key == "send":
             import exchange_ui
             exchange_ui.send(self.app, items)
 
@@ -160,8 +166,8 @@ class Actions:
         menu_action(m, "Compartilhar…", "share", lambda: self.share([item]))
         if self.lib.needs_ocr_attention(item):
             menu_action(m, "Fazer OCR", "textscan", lambda: self.ocr(item))
-        menu_action(m, "Organizar páginas", "grid", lambda: self.app.organize(item))
-        if not item.meta.locked:
+        if not item.meta.locked:     # como na tela do PDF: com senha, organizar pede antes uma cópia sem senha
+            menu_action(m, "Organizar páginas", "grid", lambda: self.app.organize(item))
             menu_action(m, "Preencher formulário…", "form", lambda: _open_form(self.app, item))
             menu_action(m, "Comprimir PDF…", "compress", lambda: compress_dialog(self.app, item))
         menu_action(m, "Remover dos favoritos" if item.meta.favorite else "Favoritar", "star",

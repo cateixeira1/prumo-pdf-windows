@@ -518,7 +518,7 @@ class MainWindow(QMainWindow):
         from reader import ReaderScreen
         from reader import TextReaderScreen
         lib = self.lib
-        if getattr(item.meta, "locked", False):
+        if self.needs_password(item):
             pw = self.ask_pdf_password(item)
             if pw is not None:
                 self.lib.mark_opened(item)
@@ -539,6 +539,31 @@ class MainWindow(QMainWindow):
             item = ocr if idx == 1 else item
         self.push(ReaderScreen(self, item.id))
 
+    def needs_password(self, item) -> bool:
+        """
+        O PDF pede senha para abrir? A marca `locked` vem da análise em segundo plano. Um PDF que acabou de entrar
+        (escolhido no computador pelo “Ler” da tela inicial, “Abrir com o Prumo”) ainda não foi analisado: o leitor
+        abria sem pedir a senha e só mostrava o erro (1.23.3). Nesse caso a pergunta vai ao leitor isolado das
+        páginas (“view”), que não espera a análise na fila do outro leitor.
+        """
+        import library
+        if getattr(item.meta, "locked", False):
+            return True
+        if item.meta.signature == library.signature(item.size, item.modified):
+            return False                                   # já analisado: a análise saberia da senha
+        import sandbox
+        try:
+            sandbox.page_count(item.path, name="view")
+        except (sandbox.SandboxCrashed, sandbox.SandboxTimeout):
+            return False                                   # o leitor mostra o aviso de arquivo inseguro
+        except sandbox.SandboxError as exc:
+            if "password" in str(exc).lower():
+                self.lib.update(item.id, locked=True)      # o cartão já mostra “Com senha”
+                return True
+        except OSError:
+            pass
+        return False
+
     def ask_pdf_password(self, item, title: str | None = None):
         """Pede a senha de um PDF protegido. Devolve a senha certa ou None."""
         import pdfops
@@ -557,6 +582,9 @@ class MainWindow(QMainWindow):
         from organize import OrganizeScreen
         if self.jobs.is_busy(item.id):
             self.toast("Espere o OCR deste PDF terminar para organizar as páginas.")
+            return
+        if self.needs_password(item):   # 1.23.3: pelo menu ⋮ chegava aqui e o erro não tratado escapava
+            self.toast("Este PDF tem senha. Para fazer OCR, organizar ou dividir, crie antes uma cópia sem senha.")
             return
         from screens import blocked_signed
         if blocked_signed(self, self.lib.item(item.id) or item):
