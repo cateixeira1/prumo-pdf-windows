@@ -1334,7 +1334,8 @@ class _ReaderBase(Screen):
         t = self.selection_text().strip()
         if not t:
             return
-        QGuiApplication.clipboard().setText(t)
+        import passwords
+        passwords.copy_private(t)          # sem histórico (Win+V) nem nuvem do Windows
         self.app.toast("Texto copiado. Cole com Ctrl+V onde quiser.")
 
     def selection_changed(self):
@@ -2111,6 +2112,18 @@ class ReadingBrowser(QTextBrowser):
         self.setViewportMargins(m, 0, m, 0)
         super().resizeEvent(e)
 
+    def createMimeDataFromSelection(self):
+        """Ctrl+C, copiar do menu e arrastar: sem histórico (Win+V) nem nuvem do Windows (1.24.1)."""
+        # O QTextEditMimeData do Qt só anuncia os próprios formatos: o conteúdo vai para um QMimeData comum.
+        from PySide6.QtCore import QMimeData
+
+        import passwords
+        src = super().createMimeDataFromSelection()
+        out = QMimeData()
+        for fmt in src.formats():
+            out.setData(fmt, src.data(fmt))
+        return passwords.mark_private(out)
+
     def mousePressEvent(self, e):
         self.screen.selbar.dismiss()
         if e.button() == Qt.RightButton:
@@ -2501,7 +2514,8 @@ class TextReaderScreen(_ReaderBase):
     def copy_all(self):
         text = "\n\n".join(trf("— Página {} —", p.number) + "\n\n" + ("\n\n".join(p.paragraphs) or tr("(sem texto)"))
                             for p in self.pages)
-        QGuiApplication.clipboard().setText(text)
+        import passwords
+        passwords.copy_private(text)       # sem histórico (Win+V) nem nuvem do Windows
         self.app.toast("Texto copiado. Cole com Ctrl+V onde quiser.")
 
     # --- busca no texto ---

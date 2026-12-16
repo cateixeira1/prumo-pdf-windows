@@ -785,9 +785,10 @@ class MainWindow(QMainWindow):
             paths = self._plain_copies(items)
             if not paths:
                 return
+        import passwords
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
-        QGuiApplication.clipboard().setMimeData(mime)
+        QGuiApplication.clipboard().setMimeData(passwords.mark_private(mime))   # sem histórico nem nuvem
 
     def export_copies(self, items):
         start = self.setting("export_dir", str(Path.home() / "Desktop"))

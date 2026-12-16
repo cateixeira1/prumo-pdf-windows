@@ -23,7 +23,7 @@ from pathlib import Path
 
 from isolation import isolated
 APP_NAME = "Prumo PDF"
-APP_VERSION = "1.24.0"
+APP_VERSION = "1.24.1"
 
 # --- Critérios de classificação de página -----------------------------------
 # São heurísticas, não regras exatas. Ficam aqui para serem ajustadas com

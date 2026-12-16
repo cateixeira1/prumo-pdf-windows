@@ -609,6 +609,17 @@ def signature_count(path) -> int:
 
 
 @isolated(inputs=("path",), worker="view")
+def field_names(path) -> list[str]:
+    """Nomes (/T) dos campos de formulário do PDF (1.24.1: lido no leitor isolado, não no processo principal)."""
+    import pikepdf
+    try:
+        with pikepdf.open(str(path)) as pdf:
+            return sorted({str(f.get("/T", "")) for f in _fields(pdf)})[:20000]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+@isolated(inputs=("path",), worker="view")
 def signature_field_count(path) -> int:
     """Quantos campos de assinatura o PDF tem, assinados ou vazios."""
     import pikepdf
@@ -801,6 +812,8 @@ class StampPage:
     width: float
     height: float
     others: list[tuple[float, float, float, float]]
+    crop: tuple[float, float, float, float] | None = None   # CropBox e rotação: para pôr a caixa no espaço do PDF
+    rot: int = 0
 
 
 def stamp_page(source, page) -> StampPage:
@@ -813,7 +826,7 @@ def stamp_page(source, page) -> StampPage:
             n = len(pdf.pages)
             i = _page_index(page, n)
             crop, rot, w, h = _geometry(pdf, i)
-            return StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot))
+            return StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot), tuple(float(c) for c in crop), int(rot))
     return _checked_page(_stamp_page_raw(source, page))
 
 
@@ -824,11 +837,13 @@ def _stamp_page_raw(path, page: str | int) -> StampPage:
         n = len(pdf.pages)
         i = _page_index(page, n)
         crop, rot, w, h = _geometry(pdf, i)
-        return StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot)[:MAX_STAMPS_ON_PAGE])
+        return StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot)[:MAX_STAMPS_ON_PAGE],
+                         tuple(float(c) for c in crop), int(rot))
 
 
 MAX_STAMPS_ON_PAGE = 500
 MAX_PAGE_SIDE = 200_000.0     # pontos (14 400 é o limite do PDF; com /UserUnit pode passar disso)
+MAX_PAGE_COORD = 10_000_000.0  # coordenadas da CropBox (a origem pode estar longe do zero)
 
 
 def _checked_page(pg: StampPage) -> StampPage:
@@ -848,7 +863,15 @@ def _checked_page(pg: StampPage) -> StampPage:
             raise UserError("A página do PDF não pôde ser lida para posicionar o carimbo.")
         x, y = num(r[0], -MAX_PAGE_SIDE, MAX_PAGE_SIDE), num(r[1], -MAX_PAGE_SIDE, MAX_PAGE_SIDE)
         others.append((x, y, num(r[2], 0, MAX_PAGE_SIDE), num(r[3], 0, MAX_PAGE_SIDE)))
-    return StampPage(pg.index, pg.count, w, h, others)
+    crop = None
+    if pg.crop is not None:
+        if len(pg.crop) != 4 or pg.rot not in (0, 90, 180, 270):
+            raise UserError("A página do PDF não pôde ser lida para posicionar o carimbo.")
+        x0, y0, x1, y1 = (num(c, -MAX_PAGE_COORD, MAX_PAGE_COORD) for c in pg.crop)
+        if not (x1 > x0 and y1 > y0):
+            raise UserError("A página do PDF não pôde ser lida para posicionar o carimbo.")
+        crop = (x0, y0, x1, y1)
+    return StampPage(pg.index, pg.count, w, h, others, crop, pg.rot if crop is not None else 0)
 
 
 def _overlaps(a, b) -> bool:
@@ -892,14 +915,16 @@ def spot_overlaps(pg: StampPage, spot: tuple[float, float]) -> bool:
     return any(_overlaps((x, y, STAMP_W, STAMP_H), o) for o in pg.others)
 
 
-def _stamp_box(data, page, spot, position: str) -> tuple[int, tuple[float, float], tuple[int, int, int, int]]:
-    """(página, posição em fração da página, caixa no espaço do PDF) do carimbo."""
+def _stamp_box(source, page, spot, position: str) -> tuple[int, tuple[float, float], tuple[int, int, int, int]]:
+    """
+    (página, posição em fração da página, caixa no espaço do PDF) do carimbo. 1.24.1: um arquivo é lido no leitor
+    isolado e a resposta é conferida (antes o pikepdf abria o PDF decifrado aqui, no processo principal).
+    """
     import pdfops
-    with _open(data) as pdf:
-        n = len(pdf.pages)
-        i = _page_index(page, n)
-        crop, rot, w, h = _geometry(pdf, i)
-        pg = StampPage(i, n, w, h, _sig_rects(pdf, i, crop, rot))
+    pg = stamp_page(source, page)
+    if pg.crop is None:
+        raise UserError("A página do PDF não pôde ser lida para posicionar o carimbo.")
+    i, crop, rot, w, h = pg.index, pg.crop, pg.rot, pg.width, pg.height
     if spot is None:
         spot = suggest_spot(pg, None, position)
     dx, dy = clamp_spot(pg, spot[0] * w, spot[1] * h)
@@ -945,19 +970,14 @@ def sign_file(src, dest, signer, name: str, options: SignOptions) -> dict:
 
     import vault
     data = vault.read_doc(src)          # do cofre: decifrado só na memória
-    while True:
-        try:
-            import pikepdf
-            with pikepdf.open(io.BytesIO(data)) as pdf:
-                names = {str(f.get("/T", "")) for f in _fields(pdf)}
-        except Exception:  # noqa: BLE001
-            names = set()
-        if field_name not in names:
-            break
+    # 1.24.1: os nomes dos campos vêm do leitor isolado. Antes o pikepdf (qpdf, em C++) abria o PDF aqui, no
+    # processo que tem a chave do cofre e o acesso ao certificado.
+    names = set(field_names(src))
+    while field_name in names:
         count += 1
         field_name = f"Assinatura{count + 1}"
     if options.stamp:
-        page, spot, box = _stamp_box(data, options.page, options.spot, options.position)
+        page, spot, box = _stamp_box(src, options.page, options.spot, options.position)
     else:
         page, spot, box = 0, None, None
     # a primeira é de certificação (DocMDP P=1, 2 ou 3, à escolha); as seguintes travam

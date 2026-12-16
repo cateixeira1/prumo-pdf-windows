@@ -101,21 +101,41 @@ def _on_quit() -> None:
     _clear_clipboard()                   # ao fechar o Prumo, a senha copiada também sai da área de transferência
 
 
-def copy_secret(text: str, clear_after_ms: int = 60_000) -> None:
+def mark_private(mime):
     """
-    Copia uma senha sem que ela entre no histórico da área de transferência do Windows (Win+V) nem na área
-    de transferência na nuvem, e a apaga depois de um minuto (ou quando o Prumo fecha) se ela ainda estiver lá.
+    Marca o que vai para a área de transferência para o Windows não guardar no histórico (Win+V), não mandar à
+    área de transferência na nuvem (sincronização entre aparelhos) e avisar os monitores de área de transferência
+    para ignorar. Colar (Ctrl+V) funciona normalmente. Formatos documentados pela Microsoft
+    ("Cloud Clipboard and Clipboard History Formats").
     """
-    from PySide6.QtCore import QByteArray, QCoreApplication, QMimeData, QTimer
-    from PySide6.QtGui import QGuiApplication
-    mime = QMimeData()
-    mime.setText(text)
+    from PySide6.QtCore import QByteArray
     zero = QByteArray(b"\0\0\0\0")
     for fmt, value in (("ExcludeClipboardContentFromMonitorProcessing", QByteArray(b"1")),
                        ("CanIncludeInClipboardHistory", zero),
                        ("CanUploadToCloudClipboard", zero)):
         mime.setData(f'application/x-qt-windows-mime;value="{fmt}"', value)
-    QGuiApplication.clipboard().setMimeData(mime)
+    return mime
+
+
+def copy_private(text: str) -> None:
+    """Texto de documento para a área de transferência, sem histórico nem nuvem (1.24.1)."""
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QGuiApplication
+    mime = QMimeData()
+    mime.setText(text)
+    QGuiApplication.clipboard().setMimeData(mark_private(mime))
+
+
+def copy_secret(text: str, clear_after_ms: int = 60_000) -> None:
+    """
+    Copia uma senha sem que ela entre no histórico da área de transferência do Windows (Win+V) nem na área
+    de transferência na nuvem, e a apaga depois de um minuto (ou quando o Prumo fecha) se ela ainda estiver lá.
+    """
+    from PySide6.QtCore import QCoreApplication, QMimeData, QTimer
+    from PySide6.QtGui import QGuiApplication
+    mime = QMimeData()
+    mime.setText(text)
+    QGuiApplication.clipboard().setMimeData(mark_private(mime))
     # Um QTimer só, filho do aplicativo, em vez de QTimer.singleShot com função: um singleShot ainda pendente
     # quando o processo termina derruba o Python ao ser destruído.
     if _clear["timer"] is None:
