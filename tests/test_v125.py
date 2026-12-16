@@ -146,18 +146,64 @@ def test_settings_show_the_state(win):
     win.back()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="SetWindowDisplayAffinity é do Windows")
-def test_window_affinity_follows_the_pause(win):
-    import ctypes
-    from ctypes import wintypes
-    hwnd = wintypes.HWND(int(win.winId()))
+# Os testes rodam com a plataforma "offscreen" do Qt (sem janela de verdade): a afinidade da janela é conferida num
+# processo à parte, com a plataforma normal do Windows (como em test_v117.test_windows_native_protections).
+_NATIVE = r"""
+import ctypes, json, os, sys, tempfile
+from ctypes import wintypes
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+os.environ["QT_QPA_PLATFORM"] = "windows"
+from PySide6.QtCore import QEventLoop, QSettings, QTimer
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+import ios_theme
+ios_theme.T.setup("light")
+from app_window import MainWindow
+from library import Library
+tmp = Path(tempfile.mkdtemp(prefix="prumo_v125_"))
+(tmp / "Biblioteca").mkdir()
+w = MainWindow(QSettings(str(tmp / "s.ini"), QSettings.IniFormat), Library(tmp / "Biblioteca", local_dir=tmp / "local"))
+w.show()
+
+def pump(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+def affinity():
     aff = wintypes.DWORD(99)
-    win.set_capture_protection(True)
-    ctypes.windll.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(aff))
-    assert aff.value in (0x11, 0x1), "fora das capturas (e do Recall)"
-    win.set_capture_protection(False, 15)
-    ctypes.windll.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(aff))
-    assert aff.value == 0, "pausada: aparece nas capturas"
-    win.set_capture_protection(True)
-    ctypes.windll.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(aff))
-    assert aff.value in (0x11, 0x1)
+    ok = ctypes.windll.user32.GetWindowDisplayAffinity(wintypes.HWND(int(w.winId())), ctypes.byref(aff))
+    return aff.value if ok else -1
+
+pump(400)
+out = {}
+w.set_capture_protection(True)
+out["on"] = affinity()
+w.set_capture_protection(False, 15)
+out["paused"] = affinity()
+w.set_capture_protection(True)
+out["back_on"] = affinity()
+w.set_capture_protection(False)
+out["off"] = affinity()
+w.hub.shutdown()
+print("RESULT " + json.dumps(out), flush=True)
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="SetWindowDisplayAffinity é do Windows")
+def test_window_affinity_follows_the_pause():
+    import json
+    import subprocess
+    env = dict(os.environ)
+    env.pop("QT_QPA_PLATFORM", None)
+    out = subprocess.run([sys.executable, "-c", _NATIVE, str(ROOT / "app")], capture_output=True, text=True,
+                         timeout=180, env=env)
+    line = next((ln for ln in out.stdout.splitlines() if ln.startswith("RESULT ")), None)
+    assert line, out.stdout + out.stderr
+    r = json.loads(line[7:])
+    assert r["on"] in (0x11, 0x1), r              # fora das capturas (e do Recall)
+    assert r["paused"] == 0, r                    # pausada: aparece nas capturas
+    assert r["back_on"] in (0x11, 0x1), r
+    assert r["off"] == 0, r
