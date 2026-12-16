@@ -27,6 +27,12 @@ IMPORT_MOVE_TEXT = ("Mover: o PDF entra na biblioteca e o original é apagado de
                     "garante que o conteúdo suma do disco.\n\nCopiar: o original continua onde está.")
 
 
+CAPTURE_KEY = "hide_from_capture"                       # "true"/"false"; sem a chave, segue o cofre
+CAPTURE_PAUSE_KEY = "hide_from_capture_paused_until"   # time.time() em que a pausa acaba
+CAPTURE_MAX_PAUSE = 60 * 60 + 60                       # a pausa mais longa oferecida é de 1 hora
+CAPTURE_PAUSES = (15, 60)                              # minutos
+
+
 class _SessionWatch(QAbstractNativeEventFilter):
     """
     Avisa as janelas quando o Windows bloqueia a sessão (Win+L, troca de usuário) ou entra em suspensão.
@@ -262,14 +268,82 @@ class MainWindow(QMainWindow):
     def _on_session_lock(self):
         QTimer.singleShot(0, self.lock_now)
 
+    # --- proteção da tela (1.25.0) ---
+    # Liga sozinha quando o cofre é ligado e pode ser desligada à parte: de vez, ou por 15 minutos ou 1 hora (para
+    # mostrar o Prumo numa reunião sem ter de lembrar de religar). A pausa fica nas configurações com o horário de
+    # volta, então vale mesmo se o Prumo for fechado e aberto no meio-tempo.
+    def capture_chosen(self) -> bool:
+        """A proteção está escolhida (ligada ou só pausada). Nunca escolhida: segue o cofre."""
+        if self.settings.contains(CAPTURE_KEY):
+            return str(self.setting(CAPTURE_KEY, "false")).lower() in ("true", "1")
+        try:                                     # cofre ligado, mesmo trancado (o arquivo de chaves existe)
+            import vault
+            return self.lib.vault is not None or vault.Vault.exists(self.lib.meta_dir)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def capture_paused_until(self) -> float:
+        """Horário (time.time) em que a pausa acaba; 0 sem pausa. Pausa vencida é apagada aqui."""
+        import time
+        try:
+            until = float(self.setting(CAPTURE_PAUSE_KEY, 0) or 0)
+        except (TypeError, ValueError):
+            until = 0.0
+        now = time.time()
+        if until <= now or until > now + CAPTURE_MAX_PAUSE:      # vencida, ou relógio mexido: não vale mais
+            if self.settings.contains(CAPTURE_PAUSE_KEY):
+                self.settings.remove(CAPTURE_PAUSE_KEY)
+            return 0.0
+        return until
+
+    def capture_active(self) -> bool:
+        return self.capture_chosen() and not self.capture_paused_until()
+
+    def set_capture_protection(self, on: bool, pause_minutes: int = 0) -> None:
+        """Ligar; desligar de vez (on=False); ou desligar por `pause_minutes` (a escolha continua ligada)."""
+        import time
+        if on or pause_minutes:
+            self.set_setting(CAPTURE_KEY, "true")
+        else:
+            self.set_setting(CAPTURE_KEY, "false")
+        if pause_minutes and not on:
+            self.set_setting(CAPTURE_PAUSE_KEY, time.time() + 60 * int(pause_minutes))
+        elif self.settings.contains(CAPTURE_PAUSE_KEY):
+            self.settings.remove(CAPTURE_PAUSE_KEY)
+        self.apply_capture_protection()
+
+    def _watch_capture_pause(self) -> None:
+        """Enquanto pausada, confere a cada 15 s (um relógio só, que também cobre o computador ter dormido)."""
+        if self.capture_paused_until():
+            if getattr(self, "_capture_timer", None) is None:
+                self._capture_timer = QTimer(self)
+                self._capture_timer.setInterval(15_000)
+                self._capture_timer.timeout.connect(self._capture_tick)
+            if not self._capture_timer.isActive():
+                self._capture_timer.start()
+        elif getattr(self, "_capture_timer", None) is not None:
+            self._capture_timer.stop()
+
+    def _capture_tick(self) -> None:
+        if self.capture_paused_until():
+            return
+        self._capture_timer.stop()
+        self.apply_capture_protection()
+        if self.capture_chosen():
+            self.toast("A proteção da tela voltou a valer.")
+        if type(self.current()).__name__ == "SettingsScreen" and hasattr(self.current(), "refresh"):
+            self.current().refresh()
+
     def apply_capture_protection(self) -> bool:
         """
-        Com o ajuste ligado, a janela sai preta (ou some) em capturas de tela, gravações e compartilhamentos
-        de tela (SetWindowDisplayAffinity; WDA_EXCLUDEFROMCAPTURE desde o Windows 10 versão 2004).
+        Com a proteção valendo, a janela sai preta (ou some) em capturas de tela, gravações, compartilhamentos
+        de tela e nas fotos do Windows Recall (SetWindowDisplayAffinity; WDA_EXCLUDEFROMCAPTURE desde o Windows 10
+        versão 2004; antes, WDA_MONITOR).
         """
+        self._watch_capture_pause()
         if sys.platform != "win32":
             return False
-        on = str(self.setting("hide_from_capture", "false")).lower() in ("true", "1")
+        on = self.capture_active()
         try:
             import ctypes
             user32 = ctypes.windll.user32

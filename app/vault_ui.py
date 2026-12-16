@@ -386,8 +386,10 @@ def enable_vault(app) -> bool:
     app.hub.thumbs.best.clear()
     app._restart_idle()
     app._library_changed()
+    # 1.25.0: o cofre liga junto a proteção da tela (capturas, reuniões, Windows Recall); dá para desligá-la à parte
+    app.set_capture_protection(True)
     if ok:
-        app.toast(trf("Cofre ligado: {} PDFs cifrados.", res.get("n", 0)))
+        app.toast(trf("Cofre ligado: {} PDFs cifrados. A proteção da tela também foi ligada.", res.get("n", 0)))
     return ok
 
 

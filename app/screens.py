@@ -2508,6 +2508,68 @@ def protect_library_dialog(app):
         app.current().refresh()
 
 
+def capture_section(app, c, small_button, status_row):
+    """
+    Ajustes › Proteção da tela (1.25.0): a janela do Prumo sai preta em capturas de tela, gravações, reuniões por
+    vídeo e nas fotos do Windows Recall. Liga sozinha com o cofre; desligar pergunta se é de vez ou por um tempo.
+    """
+    c.addWidget(SectionTitle("Proteção da tela"))
+    card = TileCard()
+    until = app.capture_paused_until()
+    if until:
+        card.lay.addLayout(status_row("eye", "orange", trf("Proteção da tela: desligada até {}", i18n.fmt_time(until)),
+                                      "Volta a valer sozinha nesse horário, mesmo se o Prumo for fechado."))
+    elif app.capture_chosen():
+        card.lay.addLayout(status_row("eye", "purple", "Proteção da tela: ligada",
+                                      "A janela do Prumo aparece preta em capturas de tela, gravações, reuniões por "
+                                      "vídeo e nas fotos do Windows Recall."))
+    else:
+        card.lay.addLayout(status_row("eye", "secondary", "Proteção da tela: desligada",
+                                      "Capturas de tela, gravações, reuniões por vídeo e o Windows Recall veem o que "
+                                      "o Prumo mostra."))
+    row = QHBoxLayout()
+    if until:
+        row.addWidget(small_button("Ligar agora", lambda: _capture_set(app, True)))
+    elif app.capture_chosen():
+        row.addWidget(small_button("Desligar…", lambda: capture_off_dialog(app), "red"))
+    else:
+        row.addWidget(small_button("Ligar", lambda: _capture_set(app, True)))
+    row.addStretch(1)
+    card.lay.addLayout(row)
+    card.lay.addWidget(Label(
+        "Liga sozinha quando o cofre é ligado e pode ser desligada à parte. Para mostrar o Prumo numa reunião, "
+        "desligue por 15 minutos ou 1 hora: ela volta a valer sozinha. Com a proteção ligada, não dá para tirar "
+        "captura de tela do Prumo, e alguns recursos de acessibilidade podem ser afetados.", 13, 400, "secondary"))
+    c.addWidget(card)
+
+
+def _capture_set(app, on: bool, minutes: int = 0) -> None:
+    app.set_capture_protection(on, minutes)
+    if on:
+        app.toast("Proteção da tela ligada.")
+    elif minutes:
+        app.toast(trf("Proteção da tela desligada até {}.", i18n.fmt_time(app.capture_paused_until())))
+    else:
+        app.toast("Proteção da tela desligada.")
+    if hasattr(app.current(), "refresh"):
+        app.current().refresh()
+
+
+def capture_off_dialog(app) -> None:
+    """Desligar de vez, por 15 minutos ou por 1 hora (para uma reunião, sem ter de lembrar de religar)."""
+    idx = action_sheet(app, "Desligar a proteção da tela",
+                       "Sem a proteção, capturas de tela, gravações, reuniões por vídeo e o Windows Recall podem "
+                       "registrar o que o Prumo mostra.",
+                       [("Desligar permanentemente", "destructive"), ("Desligar por 15 minutos", "default"),
+                        ("Desligar por 1 hora", "default")])
+    if idx == 0:
+        _capture_set(app, False)
+    elif idx == 1:
+        _capture_set(app, False, 15)
+    elif idx == 2:
+        _capture_set(app, False, 60)
+
+
 class SettingsScreen(Screen):
     def __init__(self, app):
         super().__init__(app)
@@ -2628,19 +2690,12 @@ class SettingsScreen(Screen):
             idle.currentIndexChanged.connect(lambda _i: (app.set_setting("app_lock_idle", idle.currentData()),
                                                          app._restart_idle()))
             card.lay.addWidget(idle)
-        hide = QCheckBox("Esconder o Prumo em capturas e compartilhamentos de tela")
-        hide.setChecked(str(app.setting("hide_from_capture", "false")).lower() in ("true", "1"))
-        hide.toggled.connect(lambda v: (app.set_setting("hide_from_capture", "true" if v else "false"),
-                                        app.apply_capture_protection()))
-        card.lay.addWidget(hide)
-        card.lay.addWidget(Label(
-            "Ligado, a janela do Prumo aparece preta em capturas de tela, gravações e reuniões por vídeo, inclusive "
-            "para programas maliciosos que tiram fotos da tela.", 13, 400, "secondary"))
         card.lay.addWidget(Label(
             "A senha bloqueia a tela do Prumo. Os PDFs continuam como arquivos comuns na pasta da biblioteca: para "
             "proteger um arquivo em si (por exemplo, antes de enviar), use “Proteger com senha” na tela do PDF, que "
             "usa a criptografia padrão de PDF (AES-256) e abre em qualquer leitor com a senha.", 13, 400, "secondary"))
         c.addWidget(card)
+        capture_section(app, c, small_button, status_row)
 
         import vault_ui
         vault_ui.vault_section(app, c, SectionTitle, small_button, status_row)
