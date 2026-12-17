@@ -42,6 +42,7 @@ APPS = {"prumo": "Prumo PDF", "gotit": "Got It!"}
 # Extensão pelo destino: o Windows (e o iPhone) sabem que app abre o envelope.
 EXT_FOR = {"prumo": ".prumoenv", "gotit": ".gotitenv"}
 MAX_PARTNERS = 64
+MAX_REMOVED = 256                   # desconexões guardadas no registro (as mais novas)
 MAX_CONTENT = 1 << 30           # 1 GiB, o mesmo limite de PDF do Got It! (assets.MAX_FILE_BYTES)
 
 # magia, cofre remetente, cofre destinatário, id do arquivo, tamanho do bloco, HPKE (enc 32 + chave cifrada 48),
@@ -173,6 +174,10 @@ class Identity:
     kx_private: bytes
     sig_private: bytes
     partners: list[dict] = field(default_factory=list)
+    # Desconexões (A-6, 17/12/2026): {"vault_id", "app", "at"}. Uma cópia antiga do registro (na nuvem, por
+    # exemplo) não traz de volta um parceiro desconectado: ao juntar dois registros, a desconexão mais nova que o
+    # pareamento vence (merge). Só vai no JSON quando há alguma (registros antigos continuam iguais, byte a byte).
+    removed: list[dict] = field(default_factory=list)
 
     @classmethod
     def new(cls) -> "Identity":
@@ -207,24 +212,58 @@ class Identity:
     def partners_of(self, app: str) -> list[dict]:
         return [p for p in self.partners if p["app"] == app]
 
+    def _removal(self, vault_id: str, app: str) -> dict | None:
+        return next((r for r in self.removed if r["vault_id"] == vault_id and r["app"] == app), None)
+
     def add_partner(self, card: dict) -> dict:
-        """Guarda o cartão de um parceiro (o mesmo cofre substitui o anterior)."""
+        """Guarda o cartão de um parceiro (o mesmo cofre substitui o anterior). Conectar de novo vale mais que uma
+        desconexão anterior, mesmo com o relógio atrasado."""
         card = check_card(card)
-        entry = {**card, "paired": int(time.time())}
+        gone = self._removal(card["vault_id"], card["app"])
+        entry = {**card, "paired": max(int(time.time()), (gone["at"] + 1) if gone else 0)}
         self.partners = [p for p in self.partners if not (p["vault_id"] == card["vault_id"] and p["app"] == card["app"])]
         if len(self.partners) >= MAX_PARTNERS:
             raise EnvelopeError("Há cofres conectados demais. Desconecte algum antes.")
         self.partners.append(entry)
+        self.removed = [r for r in self.removed if r is not gone]
         return entry
 
     def remove_partner(self, vault_id: str, app: str) -> None:
+        """Desconecta e guarda a desconexão (com data depois do pareamento), para que ela vença ao juntar."""
+        old = [p for p in self.partners if p["vault_id"] == vault_id and p["app"] == app]
         self.partners = [p for p in self.partners if not (p["vault_id"] == vault_id and p["app"] == app)]
+        gone = self._removal(vault_id, app)
+        at = max([int(time.time())] + [int(p.get("paired", 0)) + 1 for p in old] + ([gone["at"]] if gone else []))
+        self.removed = [r for r in self.removed if r is not gone] + [{"vault_id": vault_id, "app": app, "at": at}]
+        self.removed = self.removed[-MAX_REMOVED:]
+
+    @staticmethod
+    def merge(keys: "Identity", other: "Identity | None") -> "Identity":
+        """Junta dois registros do mesmo cofre: as chaves de `keys`; de cada parceiro (cofre e app), o pareamento
+        mais novo; de cada desconexão, a mais nova; e um parceiro com desconexão igual ou mais nova sai."""
+        partners: dict = {}
+        removed: dict = {}
+        for ident in (keys, other):
+            for p in (ident.partners if ident is not None else []):
+                k = (p["vault_id"], p["app"])
+                if k not in partners or p.get("paired", 0) > partners[k].get("paired", 0):
+                    partners[k] = dict(p)
+            for r in (ident.removed if ident is not None else []):
+                k = (r["vault_id"], r["app"])
+                if k not in removed or r["at"] > removed[k]["at"]:
+                    removed[k] = dict(r)
+        kept = [p for k, p in partners.items() if k not in removed or p.get("paired", 0) > removed[k]["at"]]
+        kept.sort(key=lambda p: (p.get("paired", 0), p["vault_id"], p["app"]))
+        gone = sorted(removed.values(), key=lambda r: (r["at"], r["vault_id"], r["app"]))
+        return Identity(keys.kx_private, keys.sig_private, kept[-MAX_PARTNERS:], gone[-MAX_REMOVED:])
 
     # --- gravação (quem chama sela estes bytes com o cofre) ---
     def to_bytes(self) -> bytes:
-        return _canon({"format": IDENTITY_FORMAT, "version": VERSION, "kx": _b64(self.kx_private),
-                       "sig": _b64(self.sig_private),
-                       "partners": [{**check_card(p), "paired": int(p.get("paired", 0))} for p in self.partners]})
+        d = {"format": IDENTITY_FORMAT, "version": VERSION, "kx": _b64(self.kx_private), "sig": _b64(self.sig_private),
+             "partners": [{**check_card(p), "paired": int(p.get("paired", 0))} for p in self.partners]}
+        if self.removed:
+            d["removed"] = [{"vault_id": r["vault_id"], "app": r["app"], "at": int(r["at"])} for r in self.removed]
+        return _canon(d)
 
     @classmethod
     def from_bytes(cls, raw: bytes) -> "Identity":
@@ -235,7 +274,15 @@ class Identity:
             partners = []
             for p in d.get("partners") or []:
                 partners.append({**check_card(p), "paired": int(p.get("paired", 0))})
-            return cls(_unb64(d.get("kx"), 32), _unb64(d.get("sig"), 32), partners[:MAX_PARTNERS])
+            removed = []
+            for r in d.get("removed") or []:
+                if not (isinstance(r, dict) and isinstance(r.get("vault_id"), str) and len(r["vault_id"]) == 32
+                        and all(c in "0123456789abcdef" for c in r["vault_id"])
+                        and r.get("app") in APPS and isinstance(r.get("at"), int) and not isinstance(r["at"], bool)):
+                    raise ValueError("desconexão")
+                removed.append({"vault_id": r["vault_id"], "app": r["app"], "at": r["at"]})
+            return cls(_unb64(d.get("kx"), 32), _unb64(d.get("sig"), 32), partners[:MAX_PARTNERS],
+                       removed[-MAX_REMOVED:])
         except (UnicodeDecodeError, ValueError, TypeError, AttributeError, EnvelopeError):
             raise EnvelopeError("O registro das conexões do cofre está danificado.") from None
 

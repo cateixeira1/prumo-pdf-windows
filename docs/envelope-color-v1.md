@@ -35,10 +35,18 @@ Conteúdo do registro (JSON canônico):
 
 ```json
 {"format": "troca-color", "version": 1, "kx": "<32 bytes, X25519 privada>", "sig": "<32 bytes, Ed25519 privada>",
- "partners": [<cartão> + {"paired": <segundos desde 1970>}, ...]}
+ "partners": [<cartão> + {"paired": <segundos desde 1970>}, ...],
+ "removed": [{"vault_id": "<32 hex>", "app": "prumo" | "gotit", "at": <segundos desde 1970>}, ...]}
 ```
 
-No máximo 64 parceiros.
+No máximo 64 parceiros e 256 desconexões. `removed` (17/12/2026, auditoria A-6) só aparece quando há alguma
+desconexão; registros sem ela continuam iguais byte a byte e os apps antigos a ignoram.
+
+- Desconectar tira o parceiro e grava a desconexão com `at` = o maior entre agora e `paired + 1`.
+- Conectar de novo apaga a desconexão daquele cofre e app e usa `paired` = o maior entre agora e `at + 1`.
+- Juntar dois registros do mesmo cofre (Got It!, pela nuvem): de cada cofre e app fica o pareamento mais novo e a
+  desconexão mais nova; o parceiro sai se a desconexão for igual ou mais nova que o pareamento. Assim uma cópia
+  antiga do registro reposta na nuvem não reconecta quem foi desconectado.
 
 ## Cartão
 
