@@ -105,3 +105,5 @@ Envios cifrados
 Identity
 cartao-{}.json
 vault_id
+# 1.25.1: nome da cópia local do registro das conexões (exchange_ui.local_copy)
+{}.prumo

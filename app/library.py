@@ -1089,6 +1089,7 @@ class Library:
         v.keyfile.unlink(missing_ok=True)
         # 1.23.0: as conexões com o Got It! (chaves de troca) só valem com o cofre
         (self.meta_dir / "troca.prumo").unlink(missing_ok=True)
+        (local_data_dir() / "troca" / f"{v.vault_id}.prumo").unlink(missing_ok=True)   # 1.25.1: a cópia local
         self.reload()
         return done
 

@@ -24,6 +24,12 @@ APP, PEER = "prumo", "gotit"
 STORE_NAME = "troca.prumo"
 
 
+def local_copy(vault_id: str) -> Path:
+    """Cópia local do registro das conexões, fora da biblioteca (que a nuvem sincroniza)."""
+    import library
+    return library.local_data_dir() / "troca" / f"{vault_id}.prumo"
+
+
 def exchange_for(app) -> exchange.Exchange | None:
     """As conexões do cofre aberto (None sem cofre)."""
     v = app.lib.vault
@@ -31,8 +37,11 @@ def exchange_for(app) -> exchange.Exchange | None:
         return None
     ex = getattr(app, "_exchange", None)
     if ex is None or ex.vault_id != v.vault_id:
+        # 1.25.1 (A-6): a biblioteca costuma estar numa nuvem; a cópia local, fora dela, faz uma cópia antiga do
+        # registro reposta pela nuvem não desfazer uma desconexão feita neste computador.
         ex = exchange.Exchange(APP, v.vault_id, app.lib.meta_dir / STORE_NAME,
-                               seal=lambda b: v.seal(b, {"kind": "troca"}), unseal=v.open)
+                               seal=lambda b: v.seal(b, {"kind": "troca"}), unseal=v.open,
+                               local_copy=local_copy(v.vault_id))
         app._exchange = ex
     return ex
 

@@ -7,6 +7,10 @@ diz como selar e abrir o registro das chaves com o próprio cofre (`seal`/`unsea
 
 - Registro das chaves de troca: dentro do cofre do app (Prumo: .prumo/troca.prumo; Got It!: troca.gotit na
   pasta de dados), selado pelo próprio cofre. Sem o cofre destrancado, não há como mandar nem receber.
+- Cópia local (A-6, dez/2026): quando o registro fica numa pasta que a nuvem sincroniza (a biblioteca do Prumo
+  no OneDrive, por exemplo), o app guarda também uma cópia selada fora dela (`local_copy`). Ao abrir, as duas se
+  juntam (envelope.Identity.merge): uma cópia antiga do registro reposta pela nuvem não traz de volta um parceiro
+  desconectado neste computador.
 - Pasta de troca: Documentos\\Color Software\\Envios cifrados. Fica fora das pastas dos apps porque o Prumo
   da Microsoft Store (MSIX) não enxerga a pasta de dados de outro app, e vice-versa. Nela ficam só coisas
   que podem ser vistas: os cartões (chaves públicas) e os envelopes (cifrados para um cofre só).
@@ -48,7 +52,8 @@ def card_file(folder: Path, app: str) -> Path:
 class Exchange:
     """As conexões de um cofre. `seal`/`unseal`: bytes → bytes com a chave do cofre do app (já destrancado)."""
 
-    def __init__(self, app: str, vault_id: str, store: Path, seal, unseal, folder: Path | None = None):
+    def __init__(self, app: str, vault_id: str, store: Path, seal, unseal, folder: Path | None = None,
+                 local_copy: Path | None = None):
         if app not in envelope.APPS:
             raise ValueError(app)
         self.app = app
@@ -56,28 +61,52 @@ class Exchange:
         self.store = Path(store)
         self._seal, self._unseal = seal, unseal
         self.folder = Path(folder) if folder else default_folder()
+        self.local_copy = Path(local_copy) if local_copy else None
         self._identity: envelope.Identity | None = None
 
     # --- registro das chaves ---
     def has_identity(self) -> bool:
-        return self.store.is_file()
+        return self.store.is_file() or (self.local_copy is not None and self.local_copy.is_file())
+
+    def _read(self, path: Path | None) -> envelope.Identity | None:
+        if path is None or not path.is_file():
+            return None
+        return envelope.Identity.from_bytes(self._unseal(path.read_bytes()))
 
     @property
     def identity(self) -> envelope.Identity:
         if self._identity is None:
-            if self.store.is_file():
-                self._identity = envelope.Identity.from_bytes(self._unseal(self.store.read_bytes()))
-            else:
+            main = self._read(self.store)
+            try:
+                local = self._read(self.local_copy)
+            except Exception:  # noqa: BLE001  (cópia local danificada ou de outro cofre: vale o registro)
+                local = None
+            if main is None and local is None:
                 self._identity = envelope.Identity.new()
                 self.save()
+            else:
+                merged = envelope.Identity.merge(main or local, local if main is not None else None)
+                self._identity = merged
+                if main is None or local is None or merged.to_bytes() != main.to_bytes() \
+                        or merged.to_bytes() != local.to_bytes():
+                    self.save()           # o registro (e a cópia local) passam a ter a junção
         return self._identity
+
+    @staticmethod
+    def _write(path: Path, payload: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
 
     def save(self) -> None:
         payload = self._seal(self.identity.to_bytes())
-        self.store.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.store.with_name(self.store.name + ".part")
-        tmp.write_bytes(payload)
-        os.replace(tmp, self.store)
+        self._write(self.store, payload)
+        if self.local_copy is not None:
+            try:
+                self._write(self.local_copy, payload)
+            except OSError:
+                pass                          # sem a cópia local, vale o registro (como antes)
 
     def my_card(self) -> dict:
         return self.identity.card(self.app, self.vault_id)
