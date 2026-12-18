@@ -238,7 +238,7 @@ class Identity:
         self.removed = self.removed[-MAX_REMOVED:]
 
     @staticmethod
-    def merge(keys: "Identity", other: "Identity | None") -> "Identity":
+    def merge(keys: Identity, other: Identity | None) -> Identity:
         """Junta dois registros do mesmo cofre: as chaves de `keys`; de cada parceiro (cofre e app), o pareamento
         mais novo; de cada desconexão, a mais nova; e um parceiro com desconexão igual ou mais nova sai."""
         partners: dict = {}
@@ -279,7 +279,7 @@ class Identity:
                 if not (isinstance(r, dict) and isinstance(r.get("vault_id"), str) and len(r["vault_id"]) == 32
                         and all(c in "0123456789abcdef" for c in r["vault_id"])
                         and r.get("app") in APPS and isinstance(r.get("at"), int) and not isinstance(r["at"], bool)):
-                    raise ValueError("desconexão")
+                    raise ValueError("removed")
                 removed.append({"vault_id": r["vault_id"], "app": r["app"], "at": r["at"]})
             return cls(_unb64(d.get("kx"), 32), _unb64(d.get("sig"), 32), partners[:MAX_PARTNERS],
                        removed[-MAX_REMOVED:])
